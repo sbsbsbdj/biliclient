@@ -3,8 +3,11 @@ package com.RobinNotBad.BiliClient.model;
 import java.util.ArrayList;
 
 public class LocalVideo {
+    public String cacheKey;
     public String cover;
     public String title;
+    public long categoryId;
+    public String categoryName;
     public ArrayList<String> pageList;
     public ArrayList<String> videoFileList;
     public ArrayList<String> danmakuFileList;

@@ -37,7 +37,7 @@
             android:enabled="true"/>
 
         <provider android:name="androidx.core.content.FileProvider"
-            android:authorities="com.RobinNotBad.BiliClient.FileProvider"
+            android:authorities="${applicationId}.FileProvider"
             android:exported="false"
             android:grantUriPermissions="true">
             <meta-data
@@ -188,6 +188,11 @@
             android:name=".activity.video.local.LocalListActivity"
             android:exported="true"
             android:label="缓存"
+            android:screenOrientation="locked" />
+        <activity
+            android:name=".activity.video.local.CacheAddVideoActivity"
+            android:exported="false"
+            android:label="添加视频到分类"
             android:screenOrientation="locked" />
         <activity
             android:name=".activity.DownloadActivity"

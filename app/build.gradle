@@ -72,6 +72,9 @@ android {
         debug {
             buildConfigField "boolean", "BETA", String.valueOf(betaVer > 0)
             signingConfig signingConfigs.debug
+            if (project.hasProperty('separateInstall')) {
+                applicationIdSuffix '.favoritesdebug'
+            }
         }
     }
 

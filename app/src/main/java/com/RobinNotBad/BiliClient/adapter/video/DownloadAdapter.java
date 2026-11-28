@@ -73,6 +73,11 @@ public class DownloadAdapter extends RecyclerView.Adapter<DownloadAdapter.Downlo
         if (section.state.equals("downloading") && DownloadService.section != null
                 && DownloadService.section.id == section.id) {
             holder.showProgress(DownloadService.state, DownloadService.percent);
+        } else if (section.state.equals("downloading")) {
+            holder.showProgress("可继续", section.getProgress());
+        } else if (section.state.equals("paused")) {
+            holder.showProgress("可继续：" + emptyFallback(
+                    section.errorReason, "进度已保留"), section.getProgress());
         } else {
             holder.showProgress(null, -1);
         }
@@ -97,6 +102,10 @@ public class DownloadAdapter extends RecyclerView.Adapter<DownloadAdapter.Downlo
         return downloadList != null && !downloadList.isEmpty() ? downloadList.size() : 1;
     }
 
+    private static String emptyFallback(String value, String fallback) {
+        return value == null || value.isEmpty() ? fallback : value;
+    }
+
     public static class DownloadHolder extends RecyclerView.ViewHolder {
         final TextView title;
         final TextView extra;
@@ -119,22 +128,25 @@ public class DownloadAdapter extends RecyclerView.Adapter<DownloadAdapter.Downlo
                 return;
             }
             title.setText(section.name_short);
-            switch (section.state) {
+            switch (section.state == null ? "" : section.state) {
                 case "error":
-                    extra.setText("下载出错");
+                    extra.setText("失败：" + emptyFallback(section.errorReason, "可重试"));
                     break;
                 case "none":
                     extra.setText("等待下载");
                     break;
                 case "downloading":
-                    if (DownloadService.section == null)
-                        extra.setText("下载中断");
+                    extra.setText(DownloadService.section == null
+                            ? "可继续" : "下载中");
+                    break;
+                case "paused":
+                    extra.setText("可继续：" + emptyFallback(section.errorReason, "进度已保留"));
                     break;
                 default:
                     extra.setText("未知状态？");
             }
 
-            if (!section.url_cover.isEmpty())
+            if (section.url_cover != null && !section.url_cover.isEmpty())
                 Glide.with(BiliTerminal.context).asDrawable().load(section.url_cover)
                         .transition(GlideUtil.getTransitionOptions())
                         .apply(RequestOptions.bitmapTransform(new RoundedCorners(ToolsUtil.dp2px(5))))
@@ -150,7 +162,7 @@ public class DownloadAdapter extends RecyclerView.Adapter<DownloadAdapter.Downlo
             }
             progress.setVisibility(View.VISIBLE);
             extra.setVisibility(View.VISIBLE);
-            extra.setText(state + "：" + String.format(Locale.CHINA, "%.2f", percent * 100) + "%");
+            extra.setText(state + "：" + String.format(Locale.CHINA, "%.1f", percent * 100) + "%");
             int width = itemView.getMeasuredWidth();
             if (width > 0) {
                 ViewGroup.LayoutParams layoutParams = progress.getLayoutParams();
@@ -169,6 +181,10 @@ public class DownloadAdapter extends RecyclerView.Adapter<DownloadAdapter.Downlo
                     }
                 });
             }
+        }
+
+        private static String emptyFallback(String value, String fallback) {
+            return value == null || value.isEmpty() ? fallback : value;
         }
     }
 }

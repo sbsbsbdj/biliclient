@@ -1,0 +1,40 @@
+package com.RobinNotBad.BiliClient.helper.sql;
+
+import android.content.Context;
+import android.database.sqlite.SQLiteDatabase;
+import android.database.sqlite.SQLiteOpenHelper;
+
+import androidx.annotation.Nullable;
+
+public class CacheCategorySqlHelper extends SQLiteOpenHelper {
+    public CacheCategorySqlHelper(@Nullable Context context) {
+        super(context, "cache_category.db", null, 2);
+    }
+
+    @Override
+    public void onCreate(SQLiteDatabase db) {
+        db.execSQL("create table cache_category(" +
+                "id INTEGER primary key autoincrement," +
+                "name TEXT NOT NULL," +
+                "cover TEXT NOT NULL DEFAULT ''," +
+                "created_at BIGINT NOT NULL)");
+        db.execSQL("create unique index cache_category_name on cache_category(name)");
+        db.execSQL("create table cache_video_category(" +
+                "item_key TEXT primary key," +
+                "category_id INTEGER," +
+                "updated_at BIGINT NOT NULL)");
+        db.execSQL("create index cache_video_category_category " +
+                "on cache_video_category(category_id)");
+    }
+
+    @Override
+    public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
+        if (oldVersion < 2) {
+            db.execSQL("drop table if exists cache_item");
+            db.execSQL("drop table if exists cache_folder");
+            db.execSQL("drop table if exists cache_video_category");
+            db.execSQL("drop table if exists cache_category");
+            onCreate(db);
+        }
+    }
+}

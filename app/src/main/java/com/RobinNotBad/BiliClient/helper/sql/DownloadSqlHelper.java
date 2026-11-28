@@ -9,8 +9,10 @@ import androidx.annotation.Nullable;
 import com.RobinNotBad.BiliClient.util.MsgUtil;
 
 public class DownloadSqlHelper extends SQLiteOpenHelper {
+    public static final int VERSION = 5;
+
     public DownloadSqlHelper(@Nullable Context context) {
-        super(context, "download.db", null, 4);
+        super(context, "download.db", null, VERSION);
     }
 
     @Override
@@ -25,24 +27,39 @@ public class DownloadSqlHelper extends SQLiteOpenHelper {
                 "child TEXT," +
                 "cover TEXT," +
                 "download_type TEXT DEFAULT 'video'," + // 下载类型：video(完整视频), audio_only(仅音频)
-                "audio_url TEXT)"); // 音频流URL
+                "audio_url TEXT," +
+                "downloaded_bytes BIGINT DEFAULT 0," +
+                "total_bytes BIGINT DEFAULT 0," +
+                "progress_stage TEXT DEFAULT ''," +
+                "error_reason TEXT DEFAULT ''," +
+                "updated_at BIGINT DEFAULT 0)"); // 音频流URL
     }
 
     @Override
     public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
-        if (oldVersion != newVersion)
-            try {
-                // 兼容升级：如果从版本3升级，添加新字段
-                if (oldVersion == 3 && newVersion == 4) {
-                    db.execSQL("ALTER TABLE download ADD COLUMN download_type TEXT DEFAULT 'video'");
-                    db.execSQL("ALTER TABLE download ADD COLUMN audio_url TEXT");
-                } else {
-                    // 其他情况重建表
-                    db.execSQL("drop table if exists download");
-                    onCreate(db);
-                }
-            } catch (Throwable e) {
-                MsgUtil.err(e);
+        try {
+            ensureColumn(db, "download_type", "TEXT DEFAULT 'video'");
+            ensureColumn(db, "audio_url", "TEXT");
+            ensureColumn(db, "downloaded_bytes", "BIGINT DEFAULT 0");
+            ensureColumn(db, "total_bytes", "BIGINT DEFAULT 0");
+            ensureColumn(db, "progress_stage", "TEXT DEFAULT ''");
+            ensureColumn(db, "error_reason", "TEXT DEFAULT ''");
+            ensureColumn(db, "updated_at", "BIGINT DEFAULT 0");
+        } catch (Throwable e) {
+            MsgUtil.err(e);
+        }
+    }
+
+    private static void ensureColumn(SQLiteDatabase db, String column, String definition) {
+        android.database.Cursor cursor = db.rawQuery("PRAGMA table_info(download)", null);
+        try {
+            while (cursor.moveToNext()) {
+                if (column.equals(cursor.getString(cursor.getColumnIndexOrThrow("name"))))
+                    return;
             }
+        } finally {
+            cursor.close();
+        }
+        db.execSQL("ALTER TABLE download ADD COLUMN " + column + " " + definition);
     }
 }

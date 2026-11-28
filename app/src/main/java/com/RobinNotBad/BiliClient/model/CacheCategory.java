@@ -1,0 +1,13 @@
+package com.RobinNotBad.BiliClient.model;
+
+public class CacheCategory {
+    public long id;
+    public String name;
+    public String cover;
+    public int videoCount;
+
+    public CacheCategory(long id, String name) {
+        this.id = id;
+        this.name = name;
+    }
+}

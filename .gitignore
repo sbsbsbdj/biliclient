@@ -8,4 +8,18 @@
 .cxx
 local.properties
 .androidide
+/deliverables/
+*.apk
+*.aab
+*.apks
+*.idsig
+*.jks
+*.keystore
+*.db
+*.sqlite
+*.sqlite3
+.env
+.env.*
+**/local.properties
+/.signing/
 

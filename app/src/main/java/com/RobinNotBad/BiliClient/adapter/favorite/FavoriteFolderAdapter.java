@@ -3,6 +3,7 @@ package com.RobinNotBad.BiliClient.adapter.favorite;
 import android.annotation.SuppressLint;
 import android.content.Context;
 import android.content.Intent;
+import android.util.Log;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
@@ -16,7 +17,9 @@ import com.RobinNotBad.BiliClient.BiliTerminal;
 import com.RobinNotBad.BiliClient.R;
 import com.RobinNotBad.BiliClient.activity.user.favorite.FavoriteVideoListActivity;
 import com.RobinNotBad.BiliClient.activity.user.favorite.FavouriteOpusListActivity;
+import com.RobinNotBad.BiliClient.api.FavoriteApi;
 import com.RobinNotBad.BiliClient.model.FavoriteFolder;
+import com.RobinNotBad.BiliClient.util.CenterThreadPool;
 import com.RobinNotBad.BiliClient.util.GlideUtil;
 import com.RobinNotBad.BiliClient.util.StringUtil;
 import com.RobinNotBad.BiliClient.util.ToolsUtil;
@@ -27,6 +30,8 @@ import com.bumptech.glide.load.resource.bitmap.RoundedCorners;
 import com.bumptech.glide.request.RequestOptions;
 
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.Set;
 
 //收藏夹Adapter
 
@@ -35,6 +40,7 @@ public class FavoriteFolderAdapter extends RecyclerView.Adapter<RecyclerView.Vie
     final Context context;
     final ArrayList<FavoriteFolder> folderList;
     final long mid;
+    private final Set<Long> requestedCoverIds = new HashSet<>();
     private OnLongClickListener onLongClickListener;
     private OnCreateClickListener onCreateClickListener;
 
@@ -121,13 +127,32 @@ public class FavoriteFolderAdapter extends RecyclerView.Adapter<RecyclerView.Vie
                     return;
 
                 favoriteHolder.name.setText(StringUtil.htmlToString(folder.name));
-                favoriteHolder.count.setText(folder.videoCount + "/" + folder.maxCount);
+                favoriteHolder.count.setText(folder.maxCount > 0
+                        ? folder.videoCount + "/" + folder.maxCount
+                        : String.valueOf(folder.videoCount));
                 Glide.with(BiliTerminal.context).asDrawable().load(GlideUtil.url(folder.cover))
                         .transition(GlideUtil.getTransitionOptions())
                         .apply(RequestOptions.bitmapTransform(new RoundedCorners(ToolsUtil.dp2px(5))))
                         .format(DecodeFormat.PREFER_RGB_565)
                         .diskCacheStrategy(DiskCacheStrategy.NONE)
+                        .placeholder(R.drawable.article_fav_cover)
                         .into(favoriteHolder.cover);
+                if (folder.cover.isEmpty() && folder.mediaId > 0 && requestedCoverIds.add(folder.mediaId)) {
+                    CenterThreadPool.run(() -> {
+                        try {
+                            String cover = FavoriteApi.getFavoriteFolderCover(folder.mediaId);
+                            if (!cover.isEmpty()) {
+                                CenterThreadPool.runOnUiThread(() -> {
+                                    folder.cover = cover;
+                                    int index = folderList.indexOf(folder);
+                                    if (index >= 0) notifyItemChanged(index + 1);
+                                });
+                            }
+                        } catch (Exception e) {
+                            Log.w("FavoriteFolderAdapter", "获取收藏夹封面失败", e);
+                        }
+                    });
+                }
                 favoriteHolder.itemView.setOnClickListener(view -> {
                     Intent intent = new Intent();
                     intent.setClass(context, FavoriteVideoListActivity.class);

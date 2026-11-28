@@ -26,65 +26,80 @@ public class FavoriteApi {
     // TODO 合集收藏
 
     public static ArrayList<FavoriteFolder> getFavoriteFolders(long mid) throws IOException, JSONException {
-        String url = "https://space.bilibili.com/ajax/fav/getBoxList?mid=" + mid;
-        JSONObject result = NetWorkUtil.getJson(url);
-        JSONObject data = result.getJSONObject("data");
-        ArrayList<FavoriteFolder> folderList = new ArrayList<>();
-        java.util.Map<Long, Long> fidToMediaIdMap = new java.util.HashMap<>();
-        
         try {
-            String v3Url = "https://api.bilibili.com/x/v3/fav/folder/created/list-all?type=2&up_mid=" + mid;
-            JSONObject v3Result = NetWorkUtil.getJson(v3Url);
-            JSONObject v3Data = v3Result.optJSONObject("data");
-            if (v3Data != null && v3Data.has("list") && !v3Data.isNull("list")) {
-                JSONArray v3List = v3Data.getJSONArray("list");
-                for (int j = 0; j < v3List.length(); j++) {
-                    JSONObject v3Folder = v3List.getJSONObject(j);
-                    long v3Fid = v3Folder.optLong("fid", 0);
-                    long v3MediaId = v3Folder.optLong("id", 0);
-                    if (v3Fid > 0 && v3MediaId > 0) {
-                        fidToMediaIdMap.put(v3Fid, v3MediaId);
-                    }
-                }
+            return getFavoriteFoldersPaged(mid);
+        } catch (IOException | JSONException pagedError) {
+            Log.w("FavoriteApi", "分页收藏夹目录加载失败，尝试完整目录", pagedError);
+            try {
+                return getFavoriteFoldersAll(mid);
+            } catch (IOException | JSONException allError) {
+                IOException failure = new IOException("收藏夹目录加载失败：分页接口和完整目录接口均不可用", allError);
+                failure.addSuppressed(pagedError);
+                throw failure;
             }
-        } catch (Exception e) {
-            Log.e("debug-获取mediaId失败", e.getMessage());
         }
-        
-        if (data.has("list") && !data.isNull("list")) {
-            JSONArray list = data.getJSONArray("list");
-            for (int i = 0; i < list.length(); i++) {
-                JSONObject folder = list.getJSONObject(i);
+    }
 
-                FavoriteFolder favoriteFolder = new FavoriteFolder();
-
-                favoriteFolder.id = folder.getLong("fav_box");
-                favoriteFolder.name = folder.getString("name");
-
-                if (!folder.isNull("videos"))
-                    favoriteFolder.cover = folder.getJSONArray("videos").getJSONObject(0).getString("pic");
-                else favoriteFolder.cover = "";
-
-                favoriteFolder.videoCount = folder.getInt("count");
-                favoriteFolder.maxCount = folder.getInt("max_count");
-                favoriteFolder.isDefault = (i == 0 || favoriteFolder.id == 0);
-                
-                Long mediaId = fidToMediaIdMap.get(favoriteFolder.id);
-                if (mediaId != null) {
-                    favoriteFolder.mediaId = mediaId;
-                }
-                
-                Log.e("debug-收藏夹ID", String.valueOf(favoriteFolder.id));
-                Log.e("debug-收藏夹mediaId", String.valueOf(favoriteFolder.mediaId));
-                Log.e("debug-收藏夹名称", favoriteFolder.name);
-                Log.e("debug-收藏夹封面", favoriteFolder.cover);
-                Log.e("debug-收藏夹视频数量", String.valueOf(favoriteFolder.videoCount));
-                Log.e("debug-收藏夹视频上限", String.valueOf(favoriteFolder.maxCount));
-                Log.e("debug-收藏夹", "----------------");
-                folderList.add(favoriteFolder);
+    private static ArrayList<FavoriteFolder> getFavoriteFoldersPaged(long mid) throws IOException, JSONException {
+        ArrayList<FavoriteFolder> folderList = new ArrayList<>();
+        int page = 1;
+        boolean hasMore;
+        do {
+            String url = "https://api.bilibili.com/x/v3/fav/folder/created/list" + new NetWorkUtil.FormData()
+                    .setUrlParam(true)
+                    .put("type", 2)
+                    .put("up_mid", mid)
+                    .put("pn", page)
+                    .put("ps", 50);
+            JSONObject result = NetWorkUtil.getJson(url);
+            if (result.getInt("code") != 0) {
+                throw new IOException("获取收藏夹失败：" + result.optString("message"));
             }
+            JSONObject data = result.getJSONObject("data");
+            JSONArray list = data.optJSONArray("list");
+            for (int i = 0; list != null && i < list.length(); i++) {
+                folderList.add(parseFavoriteFolder(list.getJSONObject(i)));
+            }
+            hasMore = data.getBoolean("has_more");
+            page++;
+        } while (hasMore);
+        return folderList;
+    }
+
+    private static ArrayList<FavoriteFolder> getFavoriteFoldersAll(long mid) throws IOException, JSONException {
+        String url = "https://api.bilibili.com/x/v3/fav/folder/created/list-all" + new NetWorkUtil.FormData()
+                .setUrlParam(true)
+                .put("type", 2)
+                .put("up_mid", mid);
+        JSONObject result = NetWorkUtil.getJson(url);
+        if (result.getInt("code") != 0) {
+            throw new IOException("获取收藏夹失败：" + result.optString("message"));
+        }
+
+        ArrayList<FavoriteFolder> folderList = new ArrayList<>();
+        JSONArray list = result.getJSONObject("data").optJSONArray("list");
+        for (int i = 0; list != null && i < list.length(); i++) {
+            folderList.add(parseFavoriteFolder(list.getJSONObject(i)));
         }
         return folderList;
+    }
+
+    private static FavoriteFolder parseFavoriteFolder(JSONObject folder) throws JSONException {
+        FavoriteFolder favoriteFolder = new FavoriteFolder();
+        favoriteFolder.id = folder.getLong("fid");
+        favoriteFolder.mediaId = folder.getLong("id");
+        favoriteFolder.name = folder.getString("title");
+        favoriteFolder.cover = folder.optString("cover", "");
+        favoriteFolder.videoCount = folder.getInt("media_count");
+        favoriteFolder.isDefault = "默认收藏夹".equals(favoriteFolder.name);
+        return favoriteFolder;
+    }
+
+    public static String getFavoriteFolderCover(long mediaId) throws IOException, JSONException {
+        String url = "https://api.bilibili.com/x/v3/fav/folder/info?media_id=" + mediaId;
+        JSONObject result = NetWorkUtil.getJson(url);
+        if (result.getInt("code") != 0) return "";
+        return result.getJSONObject("data").optString("cover", "");
     }
 
     /**

@@ -20,6 +20,11 @@ public class DownloadSection {
     public String state;
     public String downloadType; // 下载类型：video, audio_only
     public String audioUrl; // 音频流URL
+    public long downloadedBytes;
+    public long totalBytes;
+    public String progressStage;
+    public String errorReason;
+    public long updatedAt;
 
     public DownloadSection() {
     }
@@ -50,6 +55,12 @@ public class DownloadSection {
         if (audioUrl == null) {
             audioUrl = "";
         }
+
+        downloadedBytes = optLong(cursor, "downloaded_bytes", 0);
+        totalBytes = optLong(cursor, "total_bytes", 0);
+        progressStage = optString(cursor, "progress_stage", "");
+        errorReason = optString(cursor, "error_reason", "");
+        updatedAt = optLong(cursor, "updated_at", 0);
 
         StringBuilder sBuilder = new StringBuilder();
         sBuilder.append(title.substring(0, Math.min(8, title.length())));
@@ -85,6 +96,23 @@ public class DownloadSection {
      */
     public boolean isAudioOnly() {
         return "audio_only".equals(downloadType);
+    }
+
+    public float getProgress() {
+        if (totalBytes <= 0) return -1;
+        return Math.max(0f, Math.min(1f, (float) downloadedBytes / totalBytes));
+    }
+
+    private static long optLong(Cursor cursor, String column, long fallback) {
+        int index = cursor.getColumnIndex(column);
+        return index == -1 ? fallback : cursor.getLong(index);
+    }
+
+    private static String optString(Cursor cursor, String column, String fallback) {
+        int index = cursor.getColumnIndex(column);
+        if (index == -1) return fallback;
+        String value = cursor.getString(index);
+        return value == null ? fallback : value;
     }
 
     public PlayerData toPlayerData() {

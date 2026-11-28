@@ -103,6 +103,7 @@ public class DownloadListActivity extends RefreshListActivity {
             return;
         Log.d("debug", "刷新下载列表");
 
+        DownloadService.recoverInterruptedTasks();
         sections = DownloadService.getAll();
 
         if (sections == null || sections.isEmpty()) {
@@ -148,7 +149,8 @@ public class DownloadListActivity extends RefreshListActivity {
                                     MsgUtil.showMsg("下载中，无法操作");
                                     return;
                                 }
-                                if (section.state.equals("error")) {
+                                if (section.state.equals("error")
+                                        || section.state.equals("paused")) {
                                     DownloadService.setState(section.id, "none");
                                 }
 
@@ -172,23 +174,18 @@ public class DownloadListActivity extends RefreshListActivity {
                                     if (delete == null)
                                         return;
 
-                                    if (delete.state.equals("downloading") && DownloadService.started) {
-                                        stopService(new Intent(DownloadListActivity.this, DownloadService.class));
-                                        try {
-                                            Thread.sleep(500);
-                                        } catch (InterruptedException ignored) {
-                                        }
+                                    boolean deferred = delete.state.equals("downloading")
+                                            && DownloadService.started
+                                            && DownloadService.requestDelete(delete);
+                                    if (!deferred) {
+                                        File folder = delete.getPath();
+                                        if (folder != null && folder.exists())
+                                            FileUtil.deleteFolder(folder);
+                                        DownloadService.deleteSection(delete.id);
                                     }
-
-                                    File folder = delete.getPath();
-                                    if (folder != null && folder.exists()) {
-                                        FileUtil.deleteFolder(folder);
-                                    }
-
-                                    DownloadService.deleteSection(delete.id);
 
                                     refreshList(false);
-                                    MsgUtil.showMsg("删除成功");
+                                    if (!deferred) MsgUtil.showMsg("删除成功");
                                 } catch (Exception e) {
                                     MsgUtil.err(e);
                                 }

@@ -39,39 +39,38 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
-import java.util.Objects;
 import java.util.Timer;
 import java.util.TimerTask;
 import java.util.zip.Inflater;
 
 import okhttp3.Response;
-import okio.BufferedSink;
-import okio.Okio;
-import okio.Sink;
+import okhttp3.ResponseBody;
 
 public class DownloadService extends Service {
-    public static boolean started;
-    public static int exitCode;
-    public static float percent = -1;
-    public static String state;
-    public static DownloadSection section;
-    private static long firstDown;
+    public static volatile boolean started;
+    public static volatile int exitCode;
+    public static volatile float percent = -1;
+    public static volatile String state;
+    public static volatile DownloadSection section;
 
-    final String NOTIFICATION_CHANNEL_ID = "biliterminal_download";
-    final int FOREGROUND_ID = 1027;
-    NotificationCompat.Builder statusBuilder, completionBuilder;
-    NotificationManager notifyManager;
-
-    private String exitMessage = null;
-
-    private Timer toastTimer, notifyTimer;
+    private static final Object START_LOCK = new Object();
+    private static volatile long firstDown = -1;
+    private static volatile long deletionRequestedId = -1;
 
     private static final int NORMAL = 0;
-    private static final int ERR_NETWORK = -1;
-    private static final int ERR_JSON = -2;
-    private static final int ERR_FILE = -3;
-    private static final int ERR_DATABASE = -4;
+    private static final int ERR_PAUSED = -5;
     private static final int ERR_UNKNOWN = -7;
+
+    private final String NOTIFICATION_CHANNEL_ID = "biliterminal_download";
+    private final int FOREGROUND_ID = 1027;
+
+    private NotificationCompat.Builder statusBuilder;
+    private NotificationCompat.Builder completionBuilder;
+    private NotificationManager notifyManager;
+    private Timer notifyTimer;
+    private volatile boolean workerRunning;
+    private int recoveredTasks;
+    private long lastProgressSave;
 
     public DownloadService() {
     }
@@ -79,18 +78,14 @@ public class DownloadService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
-
-        Logu.d("onCreate");
-
         notifyManager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            NotificationChannel channel = new NotificationChannel(NOTIFICATION_CHANNEL_ID, "哔哩终端下载服务",
-                    NotificationManager.IMPORTANCE_DEFAULT);
+            NotificationChannel channel = new NotificationChannel(NOTIFICATION_CHANNEL_ID,
+                    "哔哩终端下载服务", NotificationManager.IMPORTANCE_DEFAULT);
             channel.setDescription("哔哩终端下载服务");
             channel.setSound(null, null);
             channel.enableVibration(false);
-
             notifyManager.createNotificationChannel(channel);
         }
 
@@ -99,17 +94,16 @@ public class DownloadService extends Service {
         PendingIntent pendingIntent = PendingIntent.getActivity(this, 0, intent, 0);
         statusBuilder = new NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
                 .setSmallIcon(R.mipmap.icon)
-                .setContentTitle("下载视频中")
-                .setProgress(100, 0, false)
+                .setContentTitle("正在下载")
+                .setProgress(100, 0, true)
                 .setContentIntent(pendingIntent)
                 .setSound(null)
                 .setVibrate(null)
                 .setOngoing(true)
                 .setPriority(NotificationCompat.PRIORITY_DEFAULT);
-
         completionBuilder = new NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
                 .setSmallIcon(R.mipmap.icon)
-                .setContentTitle("下载完成")
+                .setContentTitle("下载状态")
                 .setContentIntent(pendingIntent)
                 .setOngoing(false)
                 .setSound(null)
@@ -122,481 +116,521 @@ public class DownloadService extends Service {
         return null;
     }
 
-    @SuppressLint("MutatingSharedPrefs")
     @Override
     public int onStartCommand(Intent serviceIntent, int flags, int startId) {
-        Logu.d("onStartCommand");
         startForeground(FOREGROUND_ID, statusBuilder.build());
+        if (workerRunning) return Service.START_STICKY;
 
-        exitCode = ERR_UNKNOWN;
+        workerRunning = true;
+        started = true;
+        recoveredTasks = recoverInterruptedTasksForStartup();
         startNotifyProgress();
-
-        CenterThreadPool.run(() -> {
-            boolean failed = false;
-            while (!failed && started) {
-                DownloadSection section_tmp = getFirst();
-                if (section_tmp == null)
-                    break;
-
-                section = section_tmp;
-
-                // 获取视频链接
-                String url_video, url_danmaku, url_audio;
-                try {
-                    PlayerData data = section.toPlayerData();
-
-                    // 如果是仅音频下载，使用DASH格式获取音频流
-                    if (section.isAudioOnly()) {
-                        PlayerApi.getVideoDash(data);
-                        url_audio = section.audioUrl != null && !section.audioUrl.isEmpty()
-                                ? section.audioUrl
-                                : data.audioUrl;
-                        url_video = null; // 仅音频模式不需要视频
-                    } else {
-                        PlayerApi.getVideo(data, true);
-                        url_video = data.videoUrl;
-                        url_audio = null;
-                    }
-                    url_danmaku = data.danmakuUrl;
-                } catch (JSONException e) {
-                    setState(section.id, "error");
-                    notifyCompletion("下载链接获取失败：\n" + section.name_short, (int) section.id);
-                    section = null;
-                    refreshDownloadList();
-                    continue;
-                } catch (IOException e) {
-                    failed = true;
-                    exitCode = ERR_NETWORK;
-                    setState(section.id, "none");
-                    continue;
-                }
-
-                try {
-                    setState(section.id, "downloading");
-                    percent = 0;
-                    refreshDownloadList();
-
-                    File file_sign = null;
-
-                    int result;
-
-                    switch (section.type) {
-                        case "video_single": // 单集视频
-                            File path_single = section.getPath();
-
-                            file_sign = new File(path_single, ".DOWNLOADING");
-                            if (!file_sign.exists() && !file_sign.createNewFile()) {
-                                failed = true;
-                                exitCode = ERR_FILE;
-                                continue;
-                            }
-
-                            toastState("下载封面");
-                            result = downFile(section.url_cover, new File(path_single, "cover.png"));
-                            if (result != NORMAL) {
-                                failed = true;
-                                exitCode = result;
-                                continue;
-                            }
-
-                            // 仅音频模式不下载字幕和弹幕
-                            if (!section.isAudioOnly()) {
-                                toastState("下载字幕");
-                                downSubtitles(section.aid, section.cid, path_single);
-
-                                toastState("下载弹幕");
-                                result = downDanmaku(url_danmaku, new File(path_single, "danmaku.xml"));
-                                if (result != NORMAL) {
-                                    failed = true;
-                                    exitCode = result;
-                                    continue;
-                                }
-                            }
-
-                            // 根据下载类型选择下载内容
-                            if (section.isAudioOnly()) {
-                                toastState("下载音频");
-                                result = downFile(url_audio, new File(path_single, "audio.m4a"));
-                                if (result != NORMAL) {
-                                    failed = true;
-                                    exitCode = result;
-                                    continue;
-                                }
-                            } else {
-                                toastState("下载视频");
-                                result = downFile(url_video, new File(path_single, "video.mp4"));
-                                if (result != NORMAL) {
-                                    failed = true;
-                                    exitCode = result;
-                                    continue;
-                                }
-                            }
-
-                            break;
-                        case "video_multi": // 多集视频
-                            File path_page = section.getPath();
-                            File path_parent = path_page.getParentFile();
-
-                            if (!path_page.exists() && !path_page.mkdirs()) {
-                                failed = true;
-                                exitCode = ERR_FILE;
-                                continue;
-                            }
-
-                            file_sign = new File(path_page, ".DOWNLOADING");
-                            if (!file_sign.exists() && !file_sign.createNewFile()) {
-                                failed = true;
-                                exitCode = ERR_FILE;
-                                continue;
-                            }
-
-                            toastState("下载封面");
-                            File cover_multi = new File(path_parent, "cover.png");
-                            if (!cover_multi.exists()) {
-                                result = downFile(section.url_cover, cover_multi);
-                                if (result != NORMAL) {
-                                    failed = true;
-                                    exitCode = result;
-                                    continue;
-                                }
-                            }
-
-                            // 仅音频模式不下载字幕和弹幕
-                            if (!section.isAudioOnly()) {
-                                toastState("下载字幕");
-                                downSubtitles(section.aid, section.cid, path_page);
-
-                                toastState("下载弹幕");
-                                result = downDanmaku(url_danmaku, new File(path_page, "danmaku.xml"));
-                                if (result != NORMAL) {
-                                    failed = true;
-                                    exitCode = result;
-                                    continue;
-                                }
-                            }
-
-                            // 根据下载类型选择下载内容
-                            if (section.isAudioOnly()) {
-                                toastState("下载音频");
-                                result = downFile(url_audio, new File(path_page, "audio.m4a"));
-                                if (result != NORMAL) {
-                                    failed = true;
-                                    exitCode = result;
-                                    continue;
-                                }
-                            } else {
-                                toastState("下载视频");
-                                result = downFile(url_video, new File(path_page, "video.mp4"));
-                                if (result != NORMAL) {
-                                    failed = true;
-                                    exitCode = result;
-                                    continue;
-                                }
-                            }
-
-                            break;
-                    }
-
-                    notifyCompletion("下载成功：\n" + section.name_short, (int) section.id);
-
-                    if (file_sign != null && file_sign.exists())
-                        file_sign.delete();
-
-                    deleteSection(section.id);
-
-                    refreshLocalList();
-                    section = null;
-                } catch (IOException e) {
-                    failed = true;
-                    exitCode = ERR_FILE;
-                    setState(section.id, "error");
-                }
-            }
-
-            section = null;
-            refreshDownloadList();
-
-            if (!failed) {
-                exitCode = NORMAL;
-                exitMessage = "全部下载完成";
-            } else
-                switch (exitCode) {
-                    case ERR_NETWORK:
-                        exitMessage = "下载失败，网络错误";
-                        break;
-                    case ERR_JSON:
-                        exitMessage = "下载失败，视频链接获取错误";
-                        break;
-                    case ERR_FILE:
-                        exitMessage = "下载失败，文件错误";
-                        break;
-                    case ERR_DATABASE:
-                        exitMessage = "下载失败，数据库错误";
-                        break;
-                    default:
-                        exitMessage = "下载失败，未知错误";
-                }
-
-            stopSelf();
-        });
-
+        new Thread(this::runQueue, "BiliDownloadWorker").start();
         return Service.START_STICKY;
     }
 
-    private void fakeDownload() {
-        setState(section.id, "downloading");
-        percent = 0;
-        refreshDownloadList();
+    private void runQueue() {
+        String finalMessage = "全部下载完成";
+        boolean paused = false;
+        boolean deleted = false;
         try {
-            Thread.sleep(3000);
-        } catch (Exception ignored) {
-        }
+            while (started) {
+                DownloadSection next = getFirst();
+                if (next == null) {
+                    Thread.sleep(150);
+                    next = getFirst();
+                    if (next == null) break;
+                }
+                section = next;
+                try {
+                    downloadSection(next);
+                } catch (DownloadException e) {
+                    saveFailure(next, e);
+                    if (deletionRequestedId == next.id) {
+                        deleteRequestedTask(next);
+                        deletionRequestedId = -1;
+                        finalMessage = "下载任务已删除";
+                        deleted = true;
+                    } else {
+                        finalMessage = (e.resumable ? "下载已暂停：" : "下载失败：")
+                                + e.getMessage();
+                    }
+                    exitCode = e.resumable ? ERR_PAUSED : ERR_UNKNOWN;
+                    paused = e.resumable;
+                    break;
+                }
+                section = null;
+            }
 
-        deleteSection(section.id);
-        refreshLocalList();
+            if (!paused && started && recoveredTasks == 0) {
+                exitCode = NORMAL;
+                firstDown = -1;
+            } else if (recoveredTasks > 0) {
+                exitCode = ERR_PAUSED;
+                finalMessage = "下载已暂停，可进入下载列表继续";
+            }
+        } catch (Exception e) {
+            exitCode = ERR_UNKNOWN;
+            finalMessage = "下载失败：" + readableError(e);
+            Logu.e("下载异常", readableError(e));
+            if (section != null)
+                saveFailure(section, new DownloadException(finalMessage, e, false));
+            section = null;
+        } finally {
+            workerRunning = false;
+            started = false;
+            percent = -1;
+            state = null;
+            section = null;
+            refreshDownloadList();
+            if (deleted) {
+                completionBuilder.setContentText(finalMessage);
+                notifyManager.notify(2, completionBuilder.build());
+            } else {
+                notifyExit(finalMessage);
+            }
+            stopForeground(false);
+            stopSelf();
+        }
     }
 
-    private void toastState(String newState) {
-        state = newState;
-        percent = 0;
-        if (toastTimer != null)
-            toastTimer.cancel();
+    private void downloadSection(DownloadSection task) throws DownloadException {
+        setState(task.id, "downloading");
+        saveError(task.id, "");
+        setStage(task.id, "准备下载", task.downloadedBytes, task.totalBytes);
+        refreshDownloadList();
+
+        File folder = task.getPath();
+        if (!folder.exists() && !folder.mkdirs())
+            throw new DownloadException("无法创建缓存目录，请检查存储空间和目录权限", false);
+
+        File marker = new File(folder, ".DOWNLOADING");
+        try {
+            if (!marker.exists() && !marker.createNewFile())
+                throw new DownloadException("无法写入缓存目录", false);
+
+            ResolvedUrls urls = resolveUrls(task);
+            downloadOptionalFile(task, task.url_cover,
+                    new File(task.type.equals("video_multi")
+                            ? folder.getParentFile() : folder, "cover.png"),
+                    "下载封面");
+
+            if (!task.isAudioOnly()) {
+                downloadSubtitles(task, folder);
+                downloadDanmaku(task, urls.danmaku, new File(folder, "danmaku.xml"));
+            }
+
+            File mediaFile = new File(folder,
+                    task.isAudioOnly() ? "audio.m4a" : "video.mp4");
+            downloadMediaWithRetries(task, mediaFile);
+
+            if (!marker.delete())
+                Logu.w("下载", "临时标记删除失败：" + marker);
+            notifyCompletion("下载完成：" + task.name_short, (int) task.id);
+            deleteSection(task.id);
+            refreshLocalList();
+        } catch (DownloadException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new DownloadException("写入缓存文件失败：" + readableError(e), e, false);
+        }
+    }
+
+    private void downloadMediaWithRetries(DownloadSection task, File mediaFile)
+            throws DownloadException {
+        DownloadException lastError = null;
+        for (int attempt = 0; attempt < 3 && started; attempt++) {
+            try {
+                if (attempt > 0) {
+                    setStage(task.id, "正在刷新下载地址", mediaFile.length(), task.totalBytes);
+                    Thread.sleep(attempt * 1200L);
+                }
+                ResolvedUrls urls = resolveUrls(task);
+                String mediaUrl = task.isAudioOnly() ? urls.audio : urls.video;
+                if (mediaUrl == null || mediaUrl.isEmpty())
+                    throw new DownloadException("未能获取可用的视频地址，可稍后继续", true);
+
+                setStage(task.id, task.isAudioOnly() ? "下载音频" : "下载视频",
+                        mediaFile.length(), task.totalBytes);
+                downloadResumableFile(task, mediaUrl, mediaFile);
+                return;
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new DownloadException("下载已暂停", true);
+            } catch (DownloadException e) {
+                lastError = e;
+                if (!e.resumable || !started) throw e;
+            }
+        }
+        if (!started) throw new DownloadException("下载已暂停", true);
+        if (lastError != null) throw lastError;
+        throw new DownloadException("下载连续中断，已保留进度，可继续", true);
+    }
+
+    private ResolvedUrls resolveUrls(DownloadSection task) throws DownloadException {
+        try {
+            PlayerData data = task.toPlayerData();
+            if (task.isAudioOnly()) PlayerApi.getVideoDash(data);
+            else PlayerApi.getVideo(data, true);
+            ResolvedUrls urls = new ResolvedUrls();
+            urls.video = data.videoUrl;
+            urls.audio = data.audioUrl;
+            urls.danmaku = data.danmakuUrl;
+            return urls;
+        } catch (JSONException e) {
+            throw new DownloadException("播放地址格式解析失败，可稍后继续", e, true);
+        } catch (IOException e) {
+            throw new DownloadException("获取播放地址失败，请检查网络后继续", e, true);
+        }
+    }
+
+    private void downloadResumableFile(DownloadSection task, String url, File file)
+            throws DownloadException {
+        long existing = file.isFile() ? file.length() : 0;
+        ArrayList<String> headers = new ArrayList<>(NetWorkUtil.webHeaders);
+        if (existing > 0) {
+            headers.add("Range");
+            headers.add("bytes=" + existing + "-");
+        }
+
+        Response response = null;
+        InputStream input = null;
+        FileOutputStream output = null;
+        try {
+            response = NetWorkUtil.get(url, headers);
+            int responseCode = response.code();
+            boolean append = existing > 0 && responseCode == 206;
+            if (existing > 0 && responseCode == 416) {
+                long total = parseContentRangeTotal(
+                        response.header("Content-Range", ""));
+                if (total > 0 && existing == total) {
+                    saveStage(task.id, task.isAudioOnly() ? "音频下载完成" : "视频下载完成",
+                            total, total);
+                    return;
+                }
+                if (file.exists() && !file.delete())
+                    throw new DownloadException("无法重置无效的续传文件", false);
+                throw new DownloadException(httpError(416), true);
+            } else if (existing > 0 && responseCode == 200) {
+                existing = 0;
+                append = false;
+            } else if (append) {
+                long rangeStart = parseContentRangeStart(
+                        response.header("Content-Range", ""));
+                if (rangeStart >= 0 && rangeStart != existing) {
+                    if (!file.delete())
+                        throw new DownloadException("无法重置续传位置", false);
+                    throw new DownloadException("续传位置校验失败，正在重新开始", true);
+                }
+            }
+
+            if (!isSuccessful(responseCode))
+                throw new DownloadException(httpError(responseCode), true);
+
+            ResponseBody body = response.body();
+            if (body == null)
+                throw new DownloadException("下载地址没有返回文件内容", true);
+            long bodyLength = body.contentLength();
+            long total = bodyLength >= 0 ? existing + bodyLength : task.totalBytes;
+            input = body.byteStream();
+            output = new FileOutputStream(file, append);
+
+            byte[] bytes = new byte[16 * 1024];
+            int length;
+            long downloaded = existing;
+            long lastSave = 0;
+            while ((length = input.read(bytes)) != -1) {
+                if (!started) throw new DownloadException("下载已暂停", true);
+                output.write(bytes, 0, length);
+                downloaded += length;
+                long now = System.currentTimeMillis();
+                if (now - lastSave >= 700) {
+                    saveStage(task.id,
+                            task.isAudioOnly() ? "下载音频" : "下载视频",
+                            downloaded, total);
+                    lastSave = now;
+                }
+            }
+            output.getFD().sync();
+            downloaded = file.length();
+            if (total > 0 && downloaded != total)
+                throw new DownloadException(
+                        "文件下载不完整，已保留进度：" + downloaded + "/" + total, true);
+            saveStage(task.id, task.isAudioOnly() ? "音频下载完成" : "视频下载完成",
+                    downloaded, downloaded > 0 ? downloaded : total);
+        } catch (DownloadException e) {
+            throw e;
+        } catch (IOException e) {
+            throw new DownloadException("网络或文件写入中断：" + readableError(e), e, true);
+        } finally {
+            closeQuietly(input);
+            closeQuietly(output);
+            if (response != null) response.close();
+        }
+    }
+
+    private void downloadOptionalFile(DownloadSection task, String url, File file,
+                                      String stage) {
+        if (url == null || url.isEmpty() || (file.isFile() && file.length() > 0)) return;
+        File partial = new File(file.getPath() + ".partial");
+        for (int attempt = 0; attempt < 2 && started; attempt++) {
+            setStage(task.id, stage, 0, 0);
+            try {
+                downloadWholeFile(url, partial);
+                if (!partial.renameTo(file))
+                    throw new DownloadException("文件保存失败", true);
+                return;
+            } catch (DownloadException e) {
+                if (!e.resumable || attempt == 1)
+                    Logu.w("下载", stage + "失败，已跳过：" + e.getMessage());
+            }
+        }
+        partial.delete();
+    }
+
+    private void downloadDanmaku(DownloadSection task, String url, File file) {
+        File existing = new File(file.getPath() + ".partial");
+        if (file.isFile() && file.length() > 0) return;
+        if (url == null || url.isEmpty()) return;
+        setStage(task.id, "下载弹幕", 0, 0);
+        for (int attempt = 0; attempt < 2 && started; attempt++) {
+            Response response = null;
+            FileOutputStream output = null;
+            try {
+                response = NetWorkUtil.get(url, NetWorkUtil.webHeaders);
+                if (!isSuccessful(response.code()))
+                    throw new IOException(httpError(response.code()));
+                ResponseBody body = response.body();
+                if (body == null) throw new IOException("下载内容为空");
+                byte[] xml = decompress(body.bytes());
+                output = new FileOutputStream(existing, false);
+                output.write(xml);
+                output.getFD().sync();
+                closeQuietly(output);
+                output = null;
+                if (!existing.renameTo(file)) throw new IOException("弹幕文件保存失败");
+                return;
+            } catch (Exception e) {
+                Logu.w("下载", "弹幕下载失败，已跳过：" + readableError(e));
+            } finally {
+                closeQuietly(output);
+                if (response != null) response.close();
+            }
+        }
+        existing.delete();
+    }
+
+    private void downloadWholeFile(String url, File file) throws DownloadException {
+        Response response = null;
+        InputStream input = null;
+        FileOutputStream output = null;
+        try {
+            response = NetWorkUtil.get(url, NetWorkUtil.webHeaders);
+            if (!isSuccessful(response.code()))
+                throw new DownloadException(httpError(response.code()), true);
+            ResponseBody body = response.body();
+            if (body == null) throw new DownloadException("下载内容为空", true);
+            input = body.byteStream();
+            output = new FileOutputStream(file, false);
+            byte[] bytes = new byte[16 * 1024];
+            int length;
+            while ((length = input.read(bytes)) != -1) {
+                if (!started) throw new DownloadException("下载已暂停", true);
+                output.write(bytes, 0, length);
+            }
+            output.getFD().sync();
+        } catch (DownloadException e) {
+            throw e;
+        } catch (IOException e) {
+            throw new DownloadException("网络中断：" + readableError(e), e, true);
+        } finally {
+            closeQuietly(input);
+            closeQuietly(output);
+            if (response != null) response.close();
+        }
+    }
+
+    private void downloadSubtitles(DownloadSection task, File folder) {
+        if (!started) return;
+        try {
+            setStage(task.id, "下载字幕", 0, 0);
+            SubtitleLink[] links = PlayerApi.getSubtitleLinks(task.aid, task.cid);
+            if (links.length <= 1) return;
+            File subtitleFolder = new File(folder, "subtitles");
+            if (!subtitleFolder.exists() && !subtitleFolder.mkdirs()) return;
+            for (SubtitleLink link : links) {
+                if (link.id == -1) continue;
+                File subtitle = new File(subtitleFolder, link.lang + ".json");
+                if (!subtitle.isFile() || subtitle.length() == 0) {
+                    File partial = new File(subtitle.getPath() + ".partial");
+                    downloadWholeFile(link.url, partial);
+                    if (!partial.renameTo(subtitle)) {
+                        partial.delete();
+                        throw new IOException("字幕文件保存失败");
+                    }
+                }
+            }
+        } catch (Exception e) {
+            Logu.w("下载", "字幕下载失败，已跳过：" + readableError(e));
+        }
+    }
+
+    private void saveFailure(DownloadSection task, DownloadException error) {
+        String message = error.getMessage() == null ? "未知下载错误" : error.getMessage();
+        setState(task.id, error.resumable ? "paused" : "error");
+        saveError(task.id, message);
+        percent = task.getProgress();
+        state = error.resumable ? "已暂停，可继续" : "下载失败";
+        refreshDownloadList();
+    }
+
+    private void setStage(long id, String stage, long downloaded, long total) {
+        state = stage;
+        if (total > 0) percent = Math.max(0f, Math.min(1f, (float) downloaded / total));
+        else percent = -1;
+        long now = System.currentTimeMillis();
+        if (now - lastProgressSave < 500 && (total <= 0 || downloaded != total)) return;
+        lastProgressSave = now;
+        saveStage(id, stage, downloaded, total);
+    }
+
+    private void saveStage(long id, String stage, long downloaded, long total) {
+        if (section != null && section.id == id) {
+            section.progressStage = stage;
+            section.downloadedBytes = downloaded;
+            section.totalBytes = total;
+            section.updatedAt = System.currentTimeMillis();
+        }
+        state = stage;
+        if (total > 0) percent = Math.max(0f, Math.min(1f, (float) downloaded / total));
+        SQLiteDatabase database = null;
+        try {
+            database = new DownloadSqlHelper(BiliTerminal.context).getWritableDatabase();
+            database.execSQL("update download set progress_stage=?,downloaded_bytes=?," +
+                            "total_bytes=?,updated_at=? where id=?",
+                    new Object[]{stage, downloaded, total,
+                            System.currentTimeMillis(), id});
+        } catch (Exception e) {
+            Logu.w("下载", "保存下载进度失败：" + readableError(e));
+        } finally {
+            if (database != null) database.close();
+        }
+    }
+
+    private void saveError(long id, String reason) {
+        SQLiteDatabase database = null;
+        try {
+            database = new DownloadSqlHelper(BiliTerminal.context).getWritableDatabase();
+            database.execSQL("update download set error_reason=?,updated_at=? where id=?",
+                    new Object[]{reason, System.currentTimeMillis(), id});
+        } finally {
+            if (database != null) database.close();
+        }
     }
 
     private void startNotifyProgress() {
+        if (notifyTimer != null) notifyTimer.cancel();
         notifyTimer = new Timer();
         notifyTimer.schedule(new TimerTask() {
             @Override
             public void run() {
-                if (section == null || notifyTimer == null)
-                    return;
-
-                statusBuilder.setContentText(state + "：" + section.name_short);
-                statusBuilder.setProgress(100, (int) (percent * 100), false);
+                DownloadSection active = section;
+                if (active == null) return;
+                String stage = state == null ? "正在下载" : state;
+                statusBuilder.setContentText(stage + "：" + active.name_short);
+                if (percent >= 0)
+                    statusBuilder.setProgress(100, (int) (percent * 100), false);
+                else statusBuilder.setProgress(0, 0, true);
                 notifyManager.notify(FOREGROUND_ID, statusBuilder.build());
             }
         }, 500, 500);
     }
 
     private void notifyExit(String content) {
-        MsgUtil.showMsg(content);
-        notifyManager.cancel(FOREGROUND_ID);
-        completionBuilder.setContentTitle("下载结束");
-        completionBuilder.setContentText(content);
-        completionBuilder.setProgress(0, 0, false);
+        completionBuilder.setContentTitle("下载状态")
+                .setContentText(content)
+                .setProgress(0, 0, false);
         notifyManager.notify(2, completionBuilder.build());
+        MsgUtil.showMsgLong(content);
     }
 
     private void notifyCompletion(String content, int id) {
-        MsgUtil.showMsg(content);
         completionBuilder.setContentText(content);
         notifyManager.notify(id % 100 + 100, completionBuilder.build());
     }
 
     private void refreshDownloadList() {
-        if (DownloadListActivity.weakRef != null && DownloadListActivity.weakRef.get() != null) {
+        if (DownloadListActivity.weakRef != null && DownloadListActivity.weakRef.get() != null)
             DownloadListActivity.weakRef.get().refreshList(true);
-        }
     }
 
     private void refreshLocalList() {
         InstanceActivity instance = BiliTerminal.getInstanceActivityOnTop();
         if (instance instanceof LocalListActivity && !instance.isDestroyed())
-            ((LocalListActivity) (instance)).refresh();
-    }
-
-    private int downSubtitles(long aid, long cid, File folder) {
-        try {
-            SubtitleLink[] subtitleLinks = PlayerApi.getSubtitleLinks(aid, cid);
-            if (subtitleLinks.length <= 1)
-                return NORMAL;
-
-            File subtitleFolder = new File(folder, "subtitles");
-            if (!subtitleFolder.mkdirs())
-                return ERR_FILE;
-            for (SubtitleLink subtitleLink : subtitleLinks) {
-                if (subtitleLink.id != -1) {
-                    File subtitleFile = new File(subtitleFolder, subtitleLink.lang + ".json");
-                    if (!subtitleFile.createNewFile())
-                        return ERR_FILE;
-                    int result = downFile(subtitleLink.url, subtitleFile);
-                    if (result != NORMAL)
-                        return result;
-                }
-            }
-        } catch (IOException e) {
-            return ERR_NETWORK;
-        } catch (JSONException e) {
-            return ERR_JSON;
-        }
-        return NORMAL;
-    }
-
-    private int downFile(String url, File file) throws IOException {
-        Response response;
-        try {
-            response = NetWorkUtil.get(url);
-        } catch (IOException e) {
-            return ERR_NETWORK;
-        }
-        InputStream inputStream = null;
-        FileOutputStream fileOutputStream = null;
-        try {
-            if (!file.exists() && !file.createNewFile())
-                return ERR_FILE;
-            else if (!file.delete() || !file.createNewFile())
-                return ERR_FILE;
-
-            inputStream = Objects.requireNonNull(response.body()).byteStream();
-            fileOutputStream = new FileOutputStream(file);
-            int len;
-            byte[] bytes = new byte[1024 * 10];
-            long TotalFileSize = Objects.requireNonNull(response.body()).contentLength();
-            while ((len = inputStream.read(bytes)) != -1 && started) {
-                fileOutputStream.write(bytes, 0, len);
-                long CompleteFileSize = file.length();
-                percent = 1.0f * CompleteFileSize / TotalFileSize;
-            }
-            if (!started)
-                return ERR_UNKNOWN;
-        } catch (IOException e) {
-            return ERR_FILE;
-        } finally {
-            if (inputStream != null)
-                inputStream.close();
-            if (fileOutputStream != null)
-                fileOutputStream.close();
-            if (response.body() != null)
-                response.body().close();
-            response.close();
-        }
-        return NORMAL;
-    }
-
-    private int downDanmaku(String danmaku, File danmakuFile) throws IOException {
-        Response response;
-        try {
-            response = NetWorkUtil.get(danmaku);
-        } catch (IOException e) {
-            return ERR_NETWORK;
-        }
-        BufferedSink bufferedSink = null;
-        try {
-            if (!danmakuFile.exists() && !danmakuFile.createNewFile())
-                return ERR_FILE;
-            else if (!danmakuFile.delete() || !danmakuFile.createNewFile())
-                return ERR_FILE;
-
-            Sink sink = Okio.sink(danmakuFile);
-            byte[] decompressBytes = decompress(Objects.requireNonNull(response.body()).bytes());// 调用解压函数进行解压，返回包含解压后数据的byte数组
-            bufferedSink = Okio.buffer(sink);
-            bufferedSink.write(decompressBytes);// 将解压后数据写入文件（sink）中
-            bufferedSink.close();
-        } catch (IOException e) {
-            return ERR_FILE;
-        } finally {
-            if (bufferedSink != null)
-                bufferedSink.close();
-            if (response.body() != null)
-                response.body().close();
-            response.close();
-        }
-        return NORMAL;
+            ((LocalListActivity) instance).refresh();
     }
 
     @Override
     public void onDestroy() {
-        Logu.d("结束");
-
         started = false;
+        if (notifyTimer != null) notifyTimer.cancel();
+        notifyTimer = null;
+        DownloadSection active = section;
+        if (active != null) {
+            saveStage(active.id, "已暂停，可继续",
+                    active.downloadedBytes, active.totalBytes);
+            setState(active.id, "paused");
+            saveError(active.id, "应用或系统结束后台下载，进度已保留");
+        }
+        section = null;
         percent = -1;
         state = null;
-
-        if (toastTimer != null)
-            toastTimer.cancel();
-        toastTimer = null;
-
-        if (notifyTimer != null)
-            notifyTimer.cancel();
-        notifyTimer = null;
-
-        if (exitMessage == null)
-            exitMessage = "下载服务已退出";
-
-        Logu.d("退出下载服务");
-        if (section != null) {
-            final long id = section.id;
-            final File folder = section.getPath();
-            section = null;
-
-            CenterThreadPool.run(() -> {
-                notifyExit(exitMessage);
-                if (exitCode != NORMAL) {
-                    setState(id, "none");
-                    FileUtil.deleteFolder(folder);
-                }
-                refreshDownloadList();
-            });
-        }
-
+        workerRunning = false;
+        refreshDownloadList();
         super.onDestroy();
     }
 
-    public static byte[] decompress(byte[] data) {
-        byte[] output;
-        Inflater decompresser = new Inflater(true);// 这个true是关键
-        decompresser.reset();
-        decompresser.setInput(data);
-        ByteArrayOutputStream o = new ByteArrayOutputStream(data.length);
+    public static void recoverInterruptedTasks() {
+        if (started) return;
+        recoverInterruptedTasksForStartup();
+    }
+
+    private static int recoverInterruptedTasksForStartup() {
+        SQLiteDatabase database = null;
         try {
-            byte[] buf = new byte[2048];
-            while (!decompresser.finished()) {
-                int i = decompresser.inflate(buf);
-                o.write(buf, 0, i);
-            }
-            output = o.toByteArray();
-        } catch (Exception e) {
-            output = data;
-            e.printStackTrace();
+            database = new DownloadSqlHelper(BiliTerminal.context).getWritableDatabase();
+            android.content.ContentValues values = new android.content.ContentValues();
+            values.put("state", "paused");
+            values.put("error_reason", "下载服务曾中断，进度已保留，可继续");
+            values.put("updated_at", System.currentTimeMillis());
+            return database.update("download", values, "state='downloading'", null);
         } finally {
-            try {
-                o.close();
-                decompresser.end();
-            } catch (Exception e) {
-                e.printStackTrace();
-            }
+            if (database != null) database.close();
         }
-        return output;
     }
 
     public static DownloadSection getFirst() {
         Cursor cursor = null;
         SQLiteDatabase database = null;
         try {
-            DownloadSqlHelper helper = new DownloadSqlHelper(BiliTerminal.context);
-            database = helper.getReadableDatabase();
-
-            if (firstDown >= 0)
+            database = new DownloadSqlHelper(BiliTerminal.context).getReadableDatabase();
+            if (firstDown >= 0) {
                 cursor = database.rawQuery("select * from download where id=? limit 1",
                         new String[]{String.valueOf(firstDown)});
-            if (cursor == null)
-                cursor = database.rawQuery("select * from download where state!=? limit 1", new String[]{"error"});
-
+            }
             firstDown = -1;
-
-            if (cursor == null || cursor.getCount() == 0)
-                return null;
-
+            if (cursor == null)
+                cursor = database.rawQuery(
+                        "select * from download where state='none' order by id limit 1", null);
+            if (cursor.getCount() == 0) return null;
             cursor.moveToFirst();
             return new DownloadSection(cursor);
         } catch (Exception e) {
             MsgUtil.err(e);
             return null;
         } finally {
-            if (cursor != null)
-                cursor.close();
-            if (database != null)
-                database.close();
+            if (cursor != null) cursor.close();
+            if (database != null) database.close();
         }
     }
 
@@ -604,175 +638,217 @@ public class DownloadService extends Service {
         Cursor cursor = null;
         SQLiteDatabase database = null;
         try {
-            DownloadSqlHelper helper = new DownloadSqlHelper(BiliTerminal.context);
-            database = helper.getReadableDatabase();
-            cursor = database.rawQuery("select * from download", null);
-            if (cursor == null || cursor.getCount() == 0)
-                return null;
-
+            database = new DownloadSqlHelper(BiliTerminal.context).getReadableDatabase();
+            cursor = database.rawQuery("select * from download order by id", null);
             ArrayList<DownloadSection> list = new ArrayList<>();
-            while (cursor.moveToNext()) {
-                list.add(new DownloadSection(cursor));
-            }
+            while (cursor.moveToNext()) list.add(new DownloadSection(cursor));
             return list;
         } catch (Exception e) {
             MsgUtil.err(e);
             return new ArrayList<>();
         } finally {
-            if (cursor != null)
-                cursor.close();
-            if (database != null)
-                database.close();
+            if (cursor != null) cursor.close();
+            if (database != null) database.close();
         }
     }
 
     public static void deleteSection(long id) {
         SQLiteDatabase database = null;
         try {
-            DownloadSqlHelper helper = new DownloadSqlHelper(BiliTerminal.context);
-            database = helper.getWritableDatabase();
+            database = new DownloadSqlHelper(BiliTerminal.context).getWritableDatabase();
             database.execSQL("delete from download where id=?", new Object[]{id});
-            database.close();
         } catch (Exception e) {
             MsgUtil.err(e);
         } finally {
-            if (database != null)
-                database.close();
+            if (database != null) database.close();
         }
     }
 
-    public static void clear() {
+    public static boolean requestDelete(DownloadSection task) {
+        if (task == null) return false;
+        if (section != null && section.id == task.id && started) {
+            deletionRequestedId = task.id;
+            started = false;
+            MsgUtil.showMsg("正在取消下载并清理文件");
+            return true;
+        }
+        File folder = task.getPath();
+        if (folder != null && folder.exists()) FileUtil.deleteFolder(folder);
+        deleteSection(task.id);
+        return false;
+    }
+
+    private static void deleteRequestedTask(DownloadSection task) {
+        File folder = task.getPath();
+        if (folder != null && folder.exists()) FileUtil.deleteFolder(folder);
+        deleteSection(task.id);
+    }
+
+    public static void setState(long id, String newState) {
         SQLiteDatabase database = null;
         try {
-            DownloadSqlHelper helper = new DownloadSqlHelper(BiliTerminal.context);
-            database = helper.getWritableDatabase();
-            database.execSQL("delete from download", new Object[]{});
-            database.close();
+            database = new DownloadSqlHelper(BiliTerminal.context).getWritableDatabase();
+            database.execSQL("update download set state=?,updated_at=? where id=?",
+                    new Object[]{newState, System.currentTimeMillis(), id});
         } catch (Exception e) {
             MsgUtil.err(e);
         } finally {
-            if (database != null)
-                database.close();
+            if (database != null) database.close();
         }
     }
 
-    public static void setState(long id, String state) {
-        SQLiteDatabase database = null;
-        try {
-            DownloadSqlHelper helper = new DownloadSqlHelper(BiliTerminal.context);
-            database = helper.getWritableDatabase();
-            database.execSQL("update download set state=? where id=?", new Object[]{state, id});
-            database.close();
-        } catch (Exception e) {
-            MsgUtil.err(e);
-        } finally {
-            if (database != null)
-                database.close();
-        }
+    public static void startDownload(String title, long aid, long cid, String cover,
+                                     int qn, String downloadType, String audioUrl) {
+        enqueue("video_single", title, "", aid, cid, cover, qn, downloadType, audioUrl);
     }
 
-    public static void startDownload(String title, long aid, long cid, String cover, int qn, String downloadType,
+    public static void startDownload(String parent, String child, long aid, long cid,
+                                     String cover, int qn, String downloadType,
                                      String audioUrl) {
-        CenterThreadPool.run(() -> {
-            SQLiteDatabase database = null;
-            Cursor cursor = null;
-            try {
-                DownloadSqlHelper helper = new DownloadSqlHelper(BiliTerminal.context);
-                database = helper.getWritableDatabase();
-
-                cursor = database.rawQuery("select * from download where aid=? and cid=?",
-                        new String[]{String.valueOf(aid), String.valueOf(cid)});
-                if (cursor != null && cursor.getCount() > 0) {
-                    MsgUtil.showMsg("该视频已在下载队列中");
-                    return;
-                }
-                if (cursor != null)
-                    cursor.close();
-
-                database.execSQL(
-                        "insert into download(type,state,aid,cid,qn,title,child,cover,download_type,audio_url) values(?,?,?,?,?,?,?,?,?,?)",
-                        new Object[]{"video_single", "none", aid, cid, qn, title, "", GlideUtil.url(cover),
-                                downloadType, audioUrl});
-
-                File path_single = FileUtil.getVideoDownloadPath(title, null);
-                path_single.mkdirs();
-
-                File file_sign = new File(path_single, ".DOWNLOADING");
-                if (!file_sign.exists())
-                    file_sign.createNewFile();
-
-                String msg = "audio_only".equals(downloadType) ? "已添加音频下载" : "已添加下载";
-                MsgUtil.showMsg(msg);
-
-                start(-1);
-            } catch (Exception e) {
-                MsgUtil.err(e);
-            } finally {
-                if (cursor != null)
-                    cursor.close();
-                if (database != null)
-                    database.close();
-            }
-        });
+        enqueue("video_multi", parent, child, aid, cid, cover, qn, downloadType, audioUrl);
     }
 
-    public static void startDownload(String parent, String child, long aid, long cid, String cover, int qn,
-                                     String downloadType, String audioUrl) {
+    private static void enqueue(String type, String title, String child, long aid, long cid,
+                                String cover, int qn, String downloadType, String audioUrl) {
         CenterThreadPool.run(() -> {
             SQLiteDatabase database = null;
             Cursor cursor = null;
             try {
-                DownloadSqlHelper helper = new DownloadSqlHelper(BiliTerminal.context);
-                database = helper.getWritableDatabase();
-
+                database = new DownloadSqlHelper(BiliTerminal.context).getWritableDatabase();
                 cursor = database.rawQuery("select * from download where aid=? and cid=?",
                         new String[]{String.valueOf(aid), String.valueOf(cid)});
-                if (cursor != null && cursor.getCount() > 0) {
+                if (cursor.getCount() > 0) {
                     MsgUtil.showMsg("该视频已在下载队列中");
                     return;
                 }
-                if (cursor != null)
-                    cursor.close();
-
-                database.execSQL(
-                        "insert into download(type,state,aid,cid,qn,title,child,cover,download_type,audio_url) values(?,?,?,?,?,?,?,?,?,?)",
-                        new Object[]{"video_multi", "none", aid, cid, qn, parent, child, GlideUtil.url(cover),
-                                downloadType, audioUrl});
-
-                File path_page = FileUtil.getVideoDownloadPath(parent, child);
-                path_page.mkdirs();
-
-                File file_sign = new File(path_page, ".DOWNLOADING");
-                if (!file_sign.exists())
-                    file_sign.createNewFile();
-
-                String msg = "audio_only".equals(downloadType) ? "已添加音频下载" : "已添加下载";
-                MsgUtil.showMsg(msg);
-
+                database.execSQL("insert into download(type,state,aid,cid,qn,title,child," +
+                                "cover,download_type,audio_url,downloaded_bytes,total_bytes," +
+                                "progress_stage,error_reason,updated_at) " +
+                                "values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        new Object[]{type, "none", aid, cid, qn, title, child,
+                                GlideUtil.url(cover), downloadType, audioUrl,
+                                0L, 0L, "等待下载", "", System.currentTimeMillis()});
+                File folder = FileUtil.getVideoDownloadPath(title,
+                        child.isEmpty() ? null : child);
+                if (!folder.exists() && !folder.mkdirs())
+                    throw new IOException("无法创建缓存目录");
+                File marker = new File(folder, ".DOWNLOADING");
+                if (!marker.exists()) marker.createNewFile();
+                MsgUtil.showMsg("audio_only".equals(downloadType)
+                        ? "已添加音频下载" : "已添加下载");
                 start(-1);
             } catch (Exception e) {
                 MsgUtil.err(e);
             } finally {
-                if (cursor != null)
-                    cursor.close();
-                if (database != null)
-                    database.close();
+                if (cursor != null) cursor.close();
+                if (database != null) database.close();
             }
         });
     }
 
     public static void start(long first) {
-        if (started)
-            return;
-        started = true;
-        Logu.d("start");
-        firstDown = first;
-
-        Context context = BiliTerminal.context;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
-            context.startForegroundService(new Intent(context, DownloadService.class));
-        else
-            context.startService(new Intent(context, DownloadService.class));
+        synchronized (START_LOCK) {
+            if (started) {
+                if (first >= 0) firstDown = first;
+                return;
+            }
+            started = true;
+            firstDown = first;
+            Context context = BiliTerminal.context;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+                context.startForegroundService(new Intent(context, DownloadService.class));
+            else
+                context.startService(new Intent(context, DownloadService.class));
+        }
     }
 
+    public static byte[] decompress(byte[] data) {
+        ByteArrayOutputStream output = new ByteArrayOutputStream(data.length);
+        Inflater inflater = new Inflater(true);
+        try {
+            inflater.setInput(data);
+            byte[] buffer = new byte[2048];
+            while (!inflater.finished()) {
+                int count = inflater.inflate(buffer);
+                if (count == 0 && inflater.needsInput()) break;
+                output.write(buffer, 0, count);
+            }
+            return output.toByteArray();
+        } catch (Exception e) {
+            return data;
+        } finally {
+            inflater.end();
+            closeQuietly(output);
+        }
+    }
+
+    private static boolean isSuccessful(int code) {
+        return code >= 200 && code < 300;
+    }
+
+    private static String httpError(int code) {
+        if (code == 401 || code == 403)
+            return "下载地址已过期，正在重新获取";
+        if (code == 404 || code == 410)
+            return "下载文件已失效，正在重新获取地址";
+        if (code == 416)
+            return "续传位置与服务器文件不一致，正在重新校验";
+        return "服务器返回错误（HTTP " + code + "），可稍后继续";
+    }
+
+    private static long parseContentRangeTotal(String value) {
+        if (value == null) return -1;
+        int slash = value.lastIndexOf('/');
+        if (slash == -1) return -1;
+        try {
+            return Long.parseLong(value.substring(slash + 1));
+        } catch (NumberFormatException e) {
+            return -1;
+        }
+    }
+
+    private static long parseContentRangeStart(String value) {
+        if (value == null || !value.startsWith("bytes ")) return -1;
+        int dash = value.indexOf('-', 6);
+        if (dash == -1) return -1;
+        try {
+            return Long.parseLong(value.substring(6, dash));
+        } catch (NumberFormatException e) {
+            return -1;
+        }
+    }
+
+    private static String readableError(Throwable error) {
+        String message = error.getMessage();
+        return message == null || message.isEmpty()
+                ? error.getClass().getSimpleName() : message;
+    }
+
+    private static void closeQuietly(java.io.Closeable closeable) {
+        if (closeable == null) return;
+        try {
+            closeable.close();
+        } catch (IOException ignored) {
+        }
+    }
+
+    private static class ResolvedUrls {
+        String video;
+        String audio;
+        String danmaku;
+    }
+
+    private static class DownloadException extends IOException {
+        final boolean resumable;
+
+        DownloadException(String message, boolean resumable) {
+            super(message);
+            this.resumable = resumable;
+        }
+
+        DownloadException(String message, Throwable cause, boolean resumable) {
+            super(message, cause);
+            this.resumable = resumable;
+        }
+    }
 }

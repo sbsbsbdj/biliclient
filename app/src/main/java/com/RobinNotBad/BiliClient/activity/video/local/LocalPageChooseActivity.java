@@ -14,6 +14,7 @@ import com.RobinNotBad.BiliClient.activity.base.BaseActivity;
 import com.RobinNotBad.BiliClient.activity.base.InstanceActivity;
 import com.RobinNotBad.BiliClient.adapter.video.PageChooseAdapter;
 import com.RobinNotBad.BiliClient.api.PlayerApi;
+import com.RobinNotBad.BiliClient.helper.sql.CacheCategoryStore;
 import com.RobinNotBad.BiliClient.model.PlayerData;
 import com.RobinNotBad.BiliClient.ui.widget.recycler.CustomLinearManager;
 import com.RobinNotBad.BiliClient.util.CenterThreadPool;
@@ -78,20 +79,27 @@ public class LocalPageChooseActivity extends BaseActivity {
                     File pagePath = new File(videoPath, pageList.get(position));
 
                     FileUtil.deleteFolder(pagePath);
-                    pageList.remove(position);
-                    videoFileList.remove(position);
-                    danmakuFileList.remove(position);
-                    if (pageList.isEmpty())
-                        FileUtil.deleteFolder(videoPath);
+                    boolean fileDeleted = !pagePath.exists();
+                    runOnUiThread(() -> {
+                        if (!fileDeleted) {
+                            MsgUtil.showMsg("分页文件删除失败，缓存记录已保留");
+                            return;
+                        }
+                        pageList.remove(position);
+                        videoFileList.remove(position);
+                        danmakuFileList.remove(position);
+                        if (pageList.isEmpty()) {
+                            FileUtil.deleteFolder(videoPath);
+                            if (!videoPath.exists())
+                                CacheCategoryStore.removeVideo(title);
+                        }
+                        adapter.notifyItemRemoved(position);
+                        adapter.notifyItemRangeChanged(0, pageList.size() - position);
+                        MsgUtil.showMsg("删除成功");
+                        longClickPosition = -1;
+                        deleted = true;
+                    });
                 });
-
-                adapter.notifyItemRemoved(position);
-                adapter.notifyItemRangeChanged(0, pageList.size() - position);
-
-                MsgUtil.showMsg("删除成功");
-                longClickPosition = -1;
-
-                deleted = true;
             } else {
                 longClickPosition = position;
                 longClickTimestamp = timestamp;

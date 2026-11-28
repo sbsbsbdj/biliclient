@@ -15,10 +15,10 @@ import androidx.recyclerview.widget.RecyclerView;
 
 import com.RobinNotBad.BiliClient.BiliTerminal;
 import com.RobinNotBad.BiliClient.R;
-import com.RobinNotBad.BiliClient.activity.video.local.DownloadListActivity;
 import com.RobinNotBad.BiliClient.activity.video.local.LocalPageChooseActivity;
 import com.RobinNotBad.BiliClient.api.PlayerApi;
 import com.RobinNotBad.BiliClient.listener.OnItemLongClickListener;
+import com.RobinNotBad.BiliClient.model.CacheCategory;
 import com.RobinNotBad.BiliClient.model.LocalVideo;
 import com.RobinNotBad.BiliClient.model.PlayerData;
 import com.RobinNotBad.BiliClient.util.GlideUtil;
@@ -32,142 +32,211 @@ import com.bumptech.glide.request.RequestOptions;
 import java.util.ArrayList;
 import java.util.Locale;
 
-//本地视频Adapter
-//2023-10-04
-
 public class LocalVideoAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
+    private static final int TYPE_CREATE = 0;
+    private static final int TYPE_CATEGORY = 1;
+    private static final int TYPE_SECTION = 2;
+    private static final int TYPE_VIDEO = 3;
 
-    final Context context;
-    final ArrayList<LocalVideo> localVideoList;
-    OnItemLongClickListener longClickListener;
+    private final Context context;
+    private final ArrayList<CacheCategory> categories;
+    private final ArrayList<LocalVideo> videos;
+    private final boolean categoryDetail;
+    private OnCreateClickListener createClickListener;
+    private OnItemClickListener categoryClickListener;
+    private OnItemLongClickListener categoryLongClickListener;
+    private OnItemLongClickListener videoLongClickListener;
 
-    public LocalVideoAdapter(Context context, ArrayList<LocalVideo> localVideoList) {
+    public LocalVideoAdapter(Context context, ArrayList<CacheCategory> categories,
+                             ArrayList<LocalVideo> videos, boolean categoryDetail) {
         this.context = context;
-        this.localVideoList = localVideoList;
+        this.categories = categories;
+        this.videos = videos;
+        this.categoryDetail = categoryDetail;
     }
 
-    public void setOnLongClickListener(OnItemLongClickListener listener) {
-        this.longClickListener = listener;
+    public void setOnCreateClickListener(OnCreateClickListener listener) {
+        createClickListener = listener;
+    }
+
+    public void setOnCategoryClickListener(OnItemClickListener listener) {
+        categoryClickListener = listener;
+    }
+
+    public void setOnCategoryLongClickListener(OnItemLongClickListener listener) {
+        categoryLongClickListener = listener;
+    }
+
+    public void setOnVideoLongClickListener(OnItemLongClickListener listener) {
+        videoLongClickListener = listener;
+    }
+
+    @Override
+    public int getItemViewType(int position) {
+        if (categoryDetail) return position == 0 ? TYPE_CREATE : TYPE_VIDEO;
+        if (position == 0) return TYPE_CREATE;
+        if (position <= categories.size()) return TYPE_CATEGORY;
+        if (position == categories.size() + 1) return TYPE_SECTION;
+        return TYPE_VIDEO;
     }
 
     @NonNull
     @Override
     public RecyclerView.ViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
-        if (viewType == 0) {
-            View view = LayoutInflater.from(this.context).inflate(R.layout.cell_video_local, parent, false);
-            return new LocalVideoHolder(view);
-        } else {
-            View view = LayoutInflater.from(this.context).inflate(R.layout.cell_goto, parent, false);
-            return new GotoHolder(view);
-        }
+        int layout;
+        if (viewType == TYPE_CREATE) layout = R.layout.cell_create_folder_button;
+        else if (viewType == TYPE_CATEGORY) layout = R.layout.cell_cache_category;
+        else if (viewType == TYPE_SECTION) layout = R.layout.cell_cache_section_header;
+        else layout = R.layout.cell_video_local;
+        return new Holder(LayoutInflater.from(context).inflate(layout, parent, false), viewType);
     }
 
     @Override
     public void onBindViewHolder(@NonNull RecyclerView.ViewHolder holder, int position) {
-        if (position != 0) {
-            int realPosition = position - 1;
-            if (realPosition < 0 || realPosition >= localVideoList.size())
-                return;
-            LocalVideo localVideo = localVideoList.get(realPosition);
-            if (localVideo == null)
-                return;
-
-            ((LocalVideoHolder) holder).showLocalVideo(localVideo, context);
-
-            holder.itemView.setOnClickListener(view -> {
-                if (localVideo.videoFileList != null && localVideo.videoFileList.size() == 1) {
-                    PlayerData playerData = new PlayerData(PlayerData.TYPE_LOCAL);
-                    String mediaPath = localVideo.videoFileList.get(0);
-                    playerData.videoUrl = mediaPath;
-                    if (localVideo.danmakuFileList != null && !localVideo.danmakuFileList.isEmpty()) {
-                        playerData.danmakuUrl = localVideo.danmakuFileList.get(0);
-                    }
-                    playerData.title = localVideo.title;
-
-                    try {
-                        Intent player = PlayerApi.jumpToPlayer(playerData);
-                        // 如果是仅音频文件，标记为音频模式
-                        if (mediaPath.endsWith("audio.m4a")) {
-                            player.putExtra("audio_only", true);
-                        }
-                        context.startActivity(player);
-                    } catch (ActivityNotFoundException e) {
-                        MsgUtil.showMsg("跳转失败");
-                        e.printStackTrace();
-                    }
-                } else if (localVideo.videoFileList != null && localVideo.videoFileList.size() > 1) {
-                    Intent intent = new Intent();
-                    intent.setClass(context, LocalPageChooseActivity.class);
-                    intent.putExtra("pageList", localVideo.pageList);
-                    intent.putExtra("videoFileList", localVideo.videoFileList);
-                    intent.putExtra("danmakuFileList", localVideo.danmakuFileList);
-                    intent.putExtra("title", localVideo.title);
-                    context.startActivity(intent);
-                }
+        Holder item = (Holder) holder;
+        int type = getItemViewType(position);
+        if (type == TYPE_CREATE) {
+            item.title.setText(categoryDetail ? "+ 添加视频" : "+ 创建分类");
+            item.itemView.setOnClickListener(view -> {
+                if (createClickListener != null) createClickListener.onCreateClick();
             });
+            item.itemView.setOnLongClickListener(null);
+            return;
+        }
 
-            holder.itemView.setOnLongClickListener(view -> {
-                if (longClickListener != null) {
-                    longClickListener.onItemLongClick(realPosition);
-                    return true;
-                } else
-                    return false;
+        if (type == TYPE_CATEGORY) {
+            int index = position - 1;
+            CacheCategory category = categories.get(index);
+            item.title.setText(category.name);
+            item.extra.setText(String.valueOf(category.videoCount));
+            if (category.cover == null || category.cover.isEmpty()) {
+                item.cover.setImageResource(R.mipmap.placeholder);
+            } else {
+                Glide.with(BiliTerminal.context).asDrawable().load(category.cover)
+                        .transition(GlideUtil.getTransitionOptions())
+                        .apply(RequestOptions.bitmapTransform(
+                                new RoundedCorners(ToolsUtil.dp2px(5))))
+                        .diskCacheStrategy(DiskCacheStrategy.NONE)
+                        .placeholder(R.mipmap.placeholder)
+                        .into(item.cover);
+            }
+            item.itemView.setOnClickListener(view -> {
+                if (categoryClickListener != null)
+                    categoryClickListener.onItemClick(index);
             });
-        } else
-            ((GotoHolder) holder).show(context);
+            item.itemView.setOnLongClickListener(view -> {
+                if (categoryLongClickListener == null) return false;
+                categoryLongClickListener.onItemLongClick(index);
+                return true;
+            });
+            return;
+        }
+
+        if (type == TYPE_SECTION) {
+            item.title.setText(CacheCategoryName.UNCLASSIFIED
+                    + "（" + videos.size() + "）");
+            item.itemView.setOnClickListener(null);
+            item.itemView.setOnLongClickListener(null);
+            return;
+        }
+
+        int videoIndex = categoryDetail
+                ? position - 1 : position - categories.size() - 2;
+        if (videoIndex < 0 || videoIndex >= videos.size()) return;
+        LocalVideo video = videos.get(videoIndex);
+        showVideo(item, video);
+        item.itemView.setOnClickListener(view -> playVideo(video));
+        item.itemView.setOnLongClickListener(view -> {
+            if (videoLongClickListener == null) return false;
+            videoLongClickListener.onItemLongClick(videoIndex);
+            return true;
+        });
+    }
+
+    private void showVideo(Holder item, LocalVideo video) {
+        item.title.setText(video.title);
+        String size = String.format(Locale.CHINA, "%.2f",
+                video.size / 1000000f) + "MB";
+        item.extra.setText(categoryDetail ? size : size);
+        Glide.with(BiliTerminal.context).asDrawable().load(video.cover)
+                .transition(GlideUtil.getTransitionOptions())
+                .apply(RequestOptions.bitmapTransform(
+                        new RoundedCorners(ToolsUtil.dp2px(5))))
+                .diskCacheStrategy(DiskCacheStrategy.NONE)
+                .placeholder(R.mipmap.placeholder)
+                .into(item.cover);
+    }
+
+    private void playVideo(LocalVideo localVideo) {
+        if (localVideo.videoFileList == null || localVideo.videoFileList.isEmpty()) return;
+        if (localVideo.videoFileList.size() == 1) {
+            PlayerData playerData = new PlayerData(PlayerData.TYPE_LOCAL);
+            String mediaPath = localVideo.videoFileList.get(0);
+            playerData.videoUrl = mediaPath;
+            if (localVideo.danmakuFileList != null
+                    && !localVideo.danmakuFileList.isEmpty())
+                playerData.danmakuUrl = localVideo.danmakuFileList.get(0);
+            playerData.title = localVideo.title;
+            try {
+                Intent player = PlayerApi.jumpToPlayer(playerData);
+                if (mediaPath.endsWith("audio.m4a"))
+                    player.putExtra("audio_only", true);
+                context.startActivity(player);
+            } catch (ActivityNotFoundException e) {
+                MsgUtil.showMsg("跳转失败");
+            }
+        } else {
+            Intent intent = new Intent(context, LocalPageChooseActivity.class)
+                    .putExtra("pageList", localVideo.pageList)
+                    .putExtra("videoFileList", localVideo.videoFileList)
+                    .putExtra("danmakuFileList", localVideo.danmakuFileList)
+                    .putExtra("title", localVideo.title);
+            context.startActivity(intent);
+        }
     }
 
     @Override
     public int getItemCount() {
-        return localVideoList != null ? localVideoList.size() + 1 : 1;
+        if (categoryDetail) return videos.size() + 1;
+        return categories.size() + videos.size() + 2;
     }
 
-    public static class GotoHolder extends RecyclerView.ViewHolder {
-
-        TextView textView;
-
-        public GotoHolder(@NonNull View itemView) {
-            super(itemView);
-            textView = itemView.findViewById(R.id.text);
-        }
-
-        public void show(Context context) {
-            textView.setText("下载列表");
-            itemView.setOnClickListener(v -> context.startActivity(new Intent(context, DownloadListActivity.class)));
-        }
+    public interface OnCreateClickListener {
+        void onCreateClick();
     }
 
-    public static class LocalVideoHolder extends RecyclerView.ViewHolder {
+    public interface OnItemClickListener {
+        void onItemClick(int position);
+    }
+
+    private static class Holder extends RecyclerView.ViewHolder {
         final TextView title;
         final TextView extra;
         final ImageView cover;
 
-        public LocalVideoHolder(@NonNull View itemView) {
+        Holder(@NonNull View itemView, int viewType) {
             super(itemView);
-            title = itemView.findViewById(R.id.text_title);
-            extra = itemView.findViewById(R.id.text_extra);
-            cover = itemView.findViewById(R.id.img_cover);
-        }
-
-        @SuppressLint("SetTextI18n")
-        public void showLocalVideo(LocalVideo videoCard, Context context) {
-            title.setText(videoCard.title);
-            String size = String.format(Locale.CHINA, "%.2f", videoCard.size / 1000000f) + "MB";
-            extra.setText(size);
-
-            try {
-                Glide.with(BiliTerminal.context).asDrawable().load(videoCard.cover)
-                        .transition(GlideUtil.getTransitionOptions())
-                        .apply(RequestOptions.bitmapTransform(new RoundedCorners(ToolsUtil.dp2px(5))))
-                        .diskCacheStrategy(DiskCacheStrategy.NONE)
-                        .into(cover);
-            } catch (Exception ignored) {
+            if (viewType == TYPE_SECTION) {
+                title = itemView.findViewById(R.id.text_section_header);
+                extra = null;
+                cover = null;
+            } else if (viewType == TYPE_CATEGORY) {
+                title = itemView.findViewById(R.id.text_category_name);
+                extra = itemView.findViewById(R.id.text_category_count);
+                cover = itemView.findViewById(R.id.img_cover);
+            } else if (viewType == TYPE_CREATE) {
+                title = itemView.findViewById(R.id.text);
+                extra = null;
+                cover = null;
+            } else {
+                title = itemView.findViewById(R.id.text_title);
+                extra = itemView.findViewById(R.id.text_extra);
+                cover = itemView.findViewById(R.id.img_cover);
             }
         }
     }
 
-    @Override
-    public int getItemViewType(int position) {
-        return position == 0 ? 1 : 0;
+    private static class CacheCategoryName {
+        static final String UNCLASSIFIED = "未分类";
     }
 }

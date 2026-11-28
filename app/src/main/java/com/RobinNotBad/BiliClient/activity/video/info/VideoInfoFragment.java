@@ -32,6 +32,7 @@ import androidx.activity.result.ActivityResultCallback;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.NonNull;
+import androidx.appcompat.app.AlertDialog;
 import androidx.lifecycle.Lifecycle;
 import androidx.recyclerview.widget.RecyclerView;
 
@@ -53,6 +54,7 @@ import com.RobinNotBad.BiliClient.api.LikeCoinFavApi;
 import com.RobinNotBad.BiliClient.api.PlayerApi;
 import com.RobinNotBad.BiliClient.api.VideoInfoApi;
 import com.RobinNotBad.BiliClient.api.WatchLaterApi;
+import com.RobinNotBad.BiliClient.helper.sql.CacheCategoryStore;
 import com.RobinNotBad.BiliClient.model.PlayerData;
 import com.RobinNotBad.BiliClient.model.VideoInfo;
 import com.RobinNotBad.BiliClient.ui.widget.RadiusBackgroundSpan;
@@ -467,11 +469,7 @@ public class VideoInfoFragment extends BaseFragment {
         //下载
         download.setOnClickListener(view1 -> downloadClick());
         download.setOnLongClickListener(v -> {
-            CenterThreadPool.run(() -> {
-                File downPath = FileUtil.getVideoDownloadPath(videoInfo.title, null);
-                FileUtil.deleteFolder(downPath);
-                MsgUtil.showMsg("已清除此视频的缓存文件夹");
-            });
+            showCachedVideoDeleteConfirmation();
             return true;
         });
 
@@ -638,7 +636,9 @@ public class VideoInfoFragment extends BaseFragment {
 
             if (downPath.exists() && videoInfo.pagenames.size() == 1) {
                 File file_sign = new File(downPath, ".DOWNLOADING");
-                MsgUtil.showMsg(file_sign.exists() ? "已在下载队列\n如有异常，长按可清空文件" : "已下载完成");
+                MsgUtil.showMsg(file_sign.exists()
+                        ? "已在下载队列\n长按可管理缓存"
+                        : "已下载完成，长按可删除缓存");
             } else {
                 if (videoInfo.pagenames.size() > 1) {
                     Intent intent = new Intent();
@@ -655,6 +655,31 @@ public class VideoInfoFragment extends BaseFragment {
                 }
             }
         }
+    }
+
+    private void showCachedVideoDeleteConfirmation() {
+        File downPath = FileUtil.getVideoDownloadPath(videoInfo.title, null);
+        if (!downPath.exists()) {
+            MsgUtil.showMsg("当前视频尚未缓存");
+            return;
+        }
+        confirmDeleteCachedVideo(downPath);
+    }
+
+    private void confirmDeleteCachedVideo(File downPath) {
+        new AlertDialog.Builder(requireContext())
+                .setTitle("删除缓存视频？")
+                .setMessage("将删除视频文件及分类归属，操作无法撤销。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("删除", (dialog, which) ->
+                        CenterThreadPool.run(() -> {
+                            FileUtil.deleteFolder(downPath);
+                            if (!downPath.exists())
+                                CacheCategoryStore.removeVideo(downPath.getName());
+                            MsgUtil.showMsg(downPath.exists()
+                                    ? "视频文件删除失败" : "已清除此视频的缓存文件");
+                        }))
+                .show();
     }
 
     private void showCover() {

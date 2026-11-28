@@ -51,20 +51,6 @@ public class PlayerApi {
     }
 
     public static void startDownloading(VideoInfo videoInfo, int page, int qn) {
-        if (SharedPreferencesUtil.getBoolean("dev_download_old", false)) {
-            Context context = BiliTerminal.context;
-
-            Intent intent = new Intent(context, JumpToPlayerActivity.class)
-                    .putExtra("data", videoInfo.toPlayerData(page))
-                    .putExtra("download", (videoInfo.pagenames.size() == 1 ? 1 : 2)) // 1：单页 2：分页
-                    .putExtra("cover", videoInfo.cover)
-                    .putExtra("parent_title", videoInfo.title)
-                    .putExtra("qn", qn)
-                    .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            context.startActivity(intent);
-            return;
-        }
-
         if (videoInfo.cids.size() == 1)
             DownloadService.startDownload(videoInfo.title,
                     videoInfo.aid, videoInfo.cids.get(0),
