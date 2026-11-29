@@ -132,6 +132,8 @@ public class LocalListActivity extends InstanceActivity {
             adapter.setOnCategoryClickListener(this::openCategory);
             adapter.setOnCategoryLongClickListener(this::showCategoryActions);
             adapter.setOnVideoLongClickListener(this::handleVideoLongPress);
+            adapter.setOnDownloadClickListener(view ->
+                    startActivity(new Intent(this, DownloadListActivity.class)));
             recyclerView.setLayoutManager(getLayoutManager());
             recyclerView.setAdapter(adapter);
         } else {

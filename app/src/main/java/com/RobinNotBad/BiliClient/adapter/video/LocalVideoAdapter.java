@@ -34,9 +34,10 @@ import java.util.Locale;
 
 public class LocalVideoAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
     private static final int TYPE_CREATE = 0;
-    private static final int TYPE_CATEGORY = 1;
-    private static final int TYPE_SECTION = 2;
-    private static final int TYPE_VIDEO = 3;
+    private static final int TYPE_DOWNLOAD = 1;
+    private static final int TYPE_CATEGORY = 2;
+    private static final int TYPE_SECTION = 3;
+    private static final int TYPE_VIDEO = 4;
 
     private final Context context;
     private final ArrayList<CacheCategory> categories;
@@ -46,6 +47,7 @@ public class LocalVideoAdapter extends RecyclerView.Adapter<RecyclerView.ViewHol
     private OnItemClickListener categoryClickListener;
     private OnItemLongClickListener categoryLongClickListener;
     private OnItemLongClickListener videoLongClickListener;
+    private View.OnClickListener downloadClickListener;
 
     public LocalVideoAdapter(Context context, ArrayList<CacheCategory> categories,
                              ArrayList<LocalVideo> videos, boolean categoryDetail) {
@@ -71,12 +73,17 @@ public class LocalVideoAdapter extends RecyclerView.Adapter<RecyclerView.ViewHol
         videoLongClickListener = listener;
     }
 
+    public void setOnDownloadClickListener(View.OnClickListener listener) {
+        downloadClickListener = listener;
+    }
+
     @Override
     public int getItemViewType(int position) {
         if (categoryDetail) return position == 0 ? TYPE_CREATE : TYPE_VIDEO;
         if (position == 0) return TYPE_CREATE;
-        if (position <= categories.size()) return TYPE_CATEGORY;
-        if (position == categories.size() + 1) return TYPE_SECTION;
+        if (position == 1) return TYPE_DOWNLOAD;
+        if (position <= categories.size() + 1) return TYPE_CATEGORY;
+        if (position == categories.size() + 2) return TYPE_SECTION;
         return TYPE_VIDEO;
     }
 
@@ -85,6 +92,7 @@ public class LocalVideoAdapter extends RecyclerView.Adapter<RecyclerView.ViewHol
     public RecyclerView.ViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
         int layout;
         if (viewType == TYPE_CREATE) layout = R.layout.cell_create_folder_button;
+        else if (viewType == TYPE_DOWNLOAD) layout = R.layout.cell_goto;
         else if (viewType == TYPE_CATEGORY) layout = R.layout.cell_cache_category;
         else if (viewType == TYPE_SECTION) layout = R.layout.cell_cache_section_header;
         else layout = R.layout.cell_video_local;
@@ -104,8 +112,15 @@ public class LocalVideoAdapter extends RecyclerView.Adapter<RecyclerView.ViewHol
             return;
         }
 
+        if (type == TYPE_DOWNLOAD) {
+            item.title.setText("下载任务");
+            item.itemView.setOnClickListener(downloadClickListener);
+            item.itemView.setOnLongClickListener(null);
+            return;
+        }
+
         if (type == TYPE_CATEGORY) {
-            int index = position - 1;
+            int index = position - 2;
             CacheCategory category = categories.get(index);
             item.title.setText(category.name);
             item.extra.setText(String.valueOf(category.videoCount));
@@ -141,7 +156,7 @@ public class LocalVideoAdapter extends RecyclerView.Adapter<RecyclerView.ViewHol
         }
 
         int videoIndex = categoryDetail
-                ? position - 1 : position - categories.size() - 2;
+                ? position - 1 : position - categories.size() - 3;
         if (videoIndex < 0 || videoIndex >= videos.size()) return;
         LocalVideo video = videos.get(videoIndex);
         showVideo(item, video);
@@ -198,7 +213,7 @@ public class LocalVideoAdapter extends RecyclerView.Adapter<RecyclerView.ViewHol
     @Override
     public int getItemCount() {
         if (categoryDetail) return videos.size() + 1;
-        return categories.size() + videos.size() + 2;
+        return categories.size() + videos.size() + 3;
     }
 
     public interface OnCreateClickListener {
@@ -224,7 +239,7 @@ public class LocalVideoAdapter extends RecyclerView.Adapter<RecyclerView.ViewHol
                 title = itemView.findViewById(R.id.text_category_name);
                 extra = itemView.findViewById(R.id.text_category_count);
                 cover = itemView.findViewById(R.id.img_cover);
-            } else if (viewType == TYPE_CREATE) {
+            } else if (viewType == TYPE_CREATE || viewType == TYPE_DOWNLOAD) {
                 title = itemView.findViewById(R.id.text);
                 extra = null;
                 cover = null;

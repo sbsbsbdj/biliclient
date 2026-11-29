@@ -50,8 +50,6 @@ public class AppInfoApi {
 
         try {
             int version = BiliTerminal.getVersion();
-            int curr = ConfInfoApi.getDateCurr();
-
             checkAnnouncement();
 
             int last_ver = SharedPreferencesUtil.getInt("app_version_last", 0);
@@ -67,28 +65,7 @@ public class AppInfoApi {
                     } else SharedPreferencesUtil.putString("terminal_update_pkg", "");
                 }
 
-                MsgUtil.showDialog("提醒", context.getString(R.string.text_update_success), 5);
-
-                if (last_ver != 0) {
-                    if (last_ver < 20240606)
-                        MsgUtil.showDialog("部分风控问题已解决", "当前的新版本实现了对抗部分类型的风控，建议您重新登录账号以确保成功使用");
-
-                    if (last_ver < 20250329 && SharedPreferencesUtil.getBoolean("player_ui_round", false)) {
-                        SharedPreferencesUtil.putInt("paddingV_percent", 3);
-                        SharedPreferencesUtil.putInt("paddingH_percent", 7);
-                    }
-                }
-                MsgUtil.showText("更新公告", context.getResources().getString(R.string.update_tip) + "\n\n更新细节：\n" + ToolsUtil.getUpdateLog(context));
-                if (ToolsUtil.isDebugBuild())
-                    MsgUtil.showDialog("警告", context.getString(R.string.warning_debug));
                 SharedPreferencesUtil.putInt("app_version_last", version);
-            }
-
-            if (SharedPreferencesUtil.getInt("app_version_check", 0) < curr) {    //限制一天一次
-                Log.e("debug", "检查更新");
-                SharedPreferencesUtil.putInt("app_version_check", curr);
-
-                checkUpdate(context, false);
             }
         } catch (IOException e) {
             MsgUtil.showMsg("无法连接到终端公告接口\n也许是服务器宕机了？\n（对软件内容无影响）");
