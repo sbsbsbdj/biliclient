@@ -15,16 +15,12 @@ import com.RobinNotBad.BiliClient.listener.OnItemLongClickListener;
 
 import java.util.ArrayList;
 
-//分页视频选集
-//2023-08-29
-
+// 在线视频分页选集
 public class PageChooseAdapter extends RecyclerView.Adapter<PageChooseAdapter.Holder> {
-
-    final Context context;
-    final ArrayList<String> nameList;
-
-    OnItemClickListener onItemClickListener;
-    OnItemLongClickListener onItemLongClickListener;
+    private final Context context;
+    private final ArrayList<String> nameList;
+    private OnItemClickListener onItemClickListener;
+    private OnItemLongClickListener onItemLongClickListener;
 
     public PageChooseAdapter(Context context, ArrayList<String> nameList) {
         this.context = context;
@@ -32,52 +28,47 @@ public class PageChooseAdapter extends RecyclerView.Adapter<PageChooseAdapter.Ho
     }
 
     public void setOnItemClickListener(OnItemClickListener listener) {
-        this.onItemClickListener = listener;
+        onItemClickListener = listener;
     }
 
     public void setOnItemLongClickListener(OnItemLongClickListener listener) {
-        this.onItemLongClickListener = listener;
+        onItemLongClickListener = listener;
     }
 
     @NonNull
     @Override
     public Holder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
-        View view = LayoutInflater.from(this.context).inflate(R.layout.cell_choose, parent, false);
+        View view = LayoutInflater.from(context).inflate(
+                R.layout.cell_choose, parent, false);
         return new Holder(view);
     }
 
     @Override
     public void onBindViewHolder(@NonNull Holder holder, int position) {
-        if (position < 0 || position >= nameList.size())
-            return;
-
-        holder.folder_name.setText(nameList.get(position));
-
+        if (position < 0 || position >= nameList.size()) return;
+        holder.title.setText(nameList.get(position));
         holder.itemView.setOnClickListener(view -> {
             if (onItemClickListener != null)
                 onItemClickListener.onItemClick(position);
         });
-
         holder.itemView.setOnLongClickListener(view -> {
-            if (onItemLongClickListener != null) {
-                onItemLongClickListener.onItemLongClick(position);
-                return true;
-            } else
-                return false;
+            if (onItemLongClickListener == null) return false;
+            onItemLongClickListener.onItemLongClick(position);
+            return true;
         });
     }
 
     @Override
     public int getItemCount() {
-        return nameList != null ? nameList.size() : 0;
+        return nameList == null ? 0 : nameList.size();
     }
 
     public static class Holder extends RecyclerView.ViewHolder {
-        final TextView folder_name;
+        final TextView title;
 
         public Holder(@NonNull View itemView) {
             super(itemView);
-            folder_name = itemView.findViewById(R.id.text);
+            title = itemView.findViewById(R.id.text);
         }
     }
 }

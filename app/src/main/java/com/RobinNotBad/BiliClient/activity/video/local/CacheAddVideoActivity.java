@@ -46,7 +46,7 @@ public class CacheAddVideoActivity extends BaseActivity {
         emptyTip = findViewById(R.id.emptyTip);
         emptyTip.setText("没有未分类的缓存视频");
         recyclerView.setLayoutManager(new CustomLinearManager(this));
-        adapter = new CacheAddVideoAdapter(this, videos, this::addVideo);
+        adapter = new CacheAddVideoAdapter(this, this::addVideo);
         recyclerView.setAdapter(adapter);
 
         if (!FileUtil.checkStoragePermission())
@@ -64,7 +64,7 @@ public class CacheAddVideoActivity extends BaseActivity {
             runOnUiThread(() -> {
                 videos.clear();
                 videos.addAll(unclassified);
-                adapter.notifyDataSetChanged();
+                adapter.submitList(new ArrayList<>(videos));
                 boolean empty = videos.isEmpty();
                 emptyTip.setVisibility(empty ? View.VISIBLE : View.GONE);
                 recyclerView.setVisibility(empty ? View.GONE : View.VISIBLE);
@@ -79,8 +79,7 @@ public class CacheAddVideoActivity extends BaseActivity {
                 int position = videos.indexOf(video);
                 if (position >= 0) {
                     videos.remove(position);
-                    adapter.notifyItemRemoved(position);
-                    adapter.notifyItemRangeChanged(position, videos.size() - position);
+                    adapter.submitList(new ArrayList<>(videos));
                 }
                 boolean empty = videos.isEmpty();
                 emptyTip.setVisibility(empty ? View.VISIBLE : View.GONE);

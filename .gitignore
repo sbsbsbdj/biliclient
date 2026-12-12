@@ -22,4 +22,5 @@ local.properties
 .env.*
 **/local.properties
 /.signing/
+/.local-sdk/
 

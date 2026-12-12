@@ -40,7 +40,7 @@ public class LoginActivity extends BaseActivity {
         List<Fragment> fragmentList = new ArrayList<>();
         fragmentList.add(QRLoginFragment.newInstance(from_setup));
 
-        viewPager.setOffscreenPageLimit(fragmentList.size());
+        viewPager.setOffscreenPageLimit(1);
         ViewPagerFragmentAdapter vpfAdapter = new ViewPagerFragmentAdapter(getSupportFragmentManager(), fragmentList);
         viewPager.setAdapter(vpfAdapter);
 

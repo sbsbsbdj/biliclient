@@ -279,6 +279,9 @@ public class PlayerApi {
                 intent.putExtra("cid", playerData.cid);
                 intent.putExtra("mid", playerData.mid);
                 intent.putExtra("progress", playerData.progress);
+                intent.putExtra("local_playback_key", playerData.localPlaybackKey);
+                intent.putExtra("local_cache_key", playerData.localCacheKey);
+                intent.putExtra("local_episode_key", playerData.localEpisodeKey);
                 intent.putExtra("live_mode", playerData.isLive());
                 if (playerData.qnStrList != null && playerData.qnValueList != null) {
                     intent.putExtra("qnStrList", playerData.qnStrList);

@@ -22,6 +22,7 @@ import com.RobinNotBad.BiliClient.activity.video.local.LocalListActivity;
 import com.RobinNotBad.BiliClient.api.PlayerApi;
 import com.RobinNotBad.BiliClient.helper.sql.DownloadSqlHelper;
 import com.RobinNotBad.BiliClient.model.DownloadSection;
+import com.RobinNotBad.BiliClient.model.LocalCacheMetadata;
 import com.RobinNotBad.BiliClient.model.PlayerData;
 import com.RobinNotBad.BiliClient.model.SubtitleLink;
 import com.RobinNotBad.BiliClient.util.CenterThreadPool;
@@ -223,6 +224,7 @@ public class DownloadService extends Service {
             File mediaFile = new File(folder,
                     task.isAudioOnly() ? "audio.m4a" : "video.mp4");
             downloadMediaWithRetries(task, mediaFile);
+            writeMetadata(task, folder);
 
             if (!marker.delete())
                 Logu.w("下载", "临时标记删除失败：" + marker);
@@ -233,6 +235,21 @@ public class DownloadService extends Service {
             throw e;
         } catch (Exception e) {
             throw new DownloadException("写入缓存文件失败：" + readableError(e), e, false);
+        }
+    }
+
+    private void writeMetadata(DownloadSection task, File folder) {
+        try {
+            LocalCacheMetadata metadata = new LocalCacheMetadata();
+            metadata.aid = task.aid;
+            metadata.cid = task.cid;
+            metadata.title = task.title;
+            metadata.partTitle = task.child == null || task.child.isEmpty()
+                    ? task.title : task.child;
+            metadata.downloadType = task.downloadType;
+            metadata.write(folder);
+        } catch (Exception e) {
+            Logu.w("下载", "缓存元数据写入失败，播放不受影响：" + readableError(e));
         }
     }
 

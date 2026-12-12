@@ -1,11 +1,17 @@
 package com.RobinNotBad.BiliClient.util;
 
 import com.RobinNotBad.BiliClient.helper.sql.CacheCategoryStore;
+import com.RobinNotBad.BiliClient.helper.sql.LocalPlaybackStore;
+import com.RobinNotBad.BiliClient.model.CacheCategory;
+import com.RobinNotBad.BiliClient.model.LocalCacheMetadata;
+import com.RobinNotBad.BiliClient.model.LocalEpisode;
+import com.RobinNotBad.BiliClient.model.LocalPlaybackProgress;
 import com.RobinNotBad.BiliClient.model.LocalVideo;
 
 import java.io.File;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.Map;
 
 public final class LocalCacheScanner {
@@ -14,21 +20,26 @@ public final class LocalCacheScanner {
 
     public static ArrayList<LocalVideo> scan() {
         File root = FileUtil.getVideoDownloadPath();
-        File[] folders = root.listFiles();
-        if (folders == null) return new ArrayList<>();
-        Arrays.sort(folders, (left, right) ->
+        File[] cacheDirectories = root.listFiles();
+        if (cacheDirectories == null) return new ArrayList<>();
+        Arrays.sort(cacheDirectories, (left, right) ->
                 left.getName().compareToIgnoreCase(right.getName()));
 
         Map<String, Long> assignments = CacheCategoryStore.getAssignments();
-        Map<Long, String> categoryNames = new java.util.HashMap<>();
-        for (com.RobinNotBad.BiliClient.model.CacheCategory category :
-                CacheCategoryStore.getCategories())
+        HashMap<Long, String> categoryNames = new HashMap<>();
+        for (CacheCategory category : CacheCategoryStore.getCategories())
             categoryNames.put(category.id, category.name);
+        Map<String, LocalPlaybackProgress> progressMap;
+        try {
+            progressMap = LocalPlaybackStore.getAllProgress();
+        } catch (Exception ignored) {
+            progressMap = new HashMap<>();
+        }
 
         ArrayList<LocalVideo> videos = new ArrayList<>();
-        for (File directory : folders) {
+        for (File directory : cacheDirectories) {
             if (!directory.isDirectory()) continue;
-            LocalVideo video = scanFolder(directory);
+            LocalVideo video = scanFolder(directory, progressMap);
             if (video == null) continue;
             Long categoryId = assignments.get(video.cacheKey);
             video.categoryId = categoryId == null
@@ -45,23 +56,24 @@ public final class LocalCacheScanner {
         return videos;
     }
 
-    private static LocalVideo scanFolder(File directory) {
+    private static LocalVideo scanFolder(File directory,
+                                         Map<String, LocalPlaybackProgress> progressMap) {
         LocalVideo localVideo = new LocalVideo();
         localVideo.cacheKey = directory.getName();
         localVideo.title = directory.getName();
         localVideo.cover = new File(directory, "cover.png").getPath();
-        localVideo.pageList = new ArrayList<>();
-        localVideo.danmakuFileList = new ArrayList<>();
-        localVideo.videoFileList = new ArrayList<>();
-        localVideo.sizeList = new ArrayList<>();
+        localVideo.episodes = new ArrayList<>();
 
         File directMedia = getMediaFile(directory);
-        File downloadingMark = new File(directory, ".DOWNLOADING");
         if (directMedia != null) {
-            if (downloadingMark.exists()) return null;
-            localVideo.sizeList.add(directMedia.length());
-            localVideo.videoFileList.add(directMedia.getPath());
-            localVideo.danmakuFileList.add(new File(directory, "danmaku.xml").getPath());
+            if (new File(directory, ".DOWNLOADING").exists()) return null;
+            LocalCacheMetadata metadata = LocalCacheMetadata.read(directory);
+            if (metadata != null && !metadata.title.isEmpty())
+                localVideo.title = metadata.title;
+            LocalEpisode episode = createEpisode(localVideo.cacheKey, directory,
+                    "single", directMedia, new File(directory, "danmaku.xml"),
+                    metadata, progressMap);
+            localVideo.episodes.add(episode);
         } else {
             File[] pages = directory.listFiles();
             if (pages == null) return null;
@@ -72,16 +84,45 @@ public final class LocalCacheScanner {
                 if (new File(page, ".DOWNLOADING").exists()) continue;
                 File pageMedia = getMediaFile(page);
                 if (pageMedia == null) continue;
-                localVideo.pageList.add(page.getName());
-                localVideo.sizeList.add(pageMedia.length());
-                localVideo.videoFileList.add(pageMedia.getPath());
-                localVideo.danmakuFileList.add(new File(page, "danmaku.xml").getPath());
+                LocalCacheMetadata metadata = LocalCacheMetadata.read(page);
+                if (localVideo.episodes.isEmpty()
+                        && metadata != null && !metadata.title.isEmpty())
+                    localVideo.title = metadata.title;
+                localVideo.episodes.add(createEpisode(localVideo.cacheKey, page,
+                        page.getName(), pageMedia, new File(page, "danmaku.xml"),
+                        metadata, progressMap));
             }
         }
 
-        if (localVideo.videoFileList.isEmpty()) return null;
+        if (localVideo.episodes.isEmpty()) return null;
         localVideo.calcTotalSize();
         return localVideo;
+    }
+
+    private static LocalEpisode createEpisode(String cacheKey, File folder,
+                                              String episodeKey, File media,
+                                              File danmaku,
+                                              LocalCacheMetadata metadata,
+                                              Map<String, LocalPlaybackProgress> progressMap) {
+        LocalEpisode episode = new LocalEpisode();
+        episode.episodeKey = episodeKey;
+        episode.mediaPath = media.getPath();
+        episode.danmakuPath = danmaku.getPath();
+        episode.size = media.length();
+        episode.title = metadata != null && !metadata.partTitle.isEmpty()
+                ? metadata.partTitle : folder.getName();
+        if (metadata != null) {
+            episode.aid = metadata.aid;
+            episode.cid = metadata.cid;
+        }
+        LocalPlaybackProgress progress = progressMap.get(
+                LocalPlaybackStore.progressKey(cacheKey, episode));
+        if (progress != null) {
+            episode.positionMs = progress.positionMs;
+            episode.durationMs = progress.durationMs;
+            episode.completed = progress.completed;
+        }
+        return episode;
     }
 
     private static File getMediaFile(File directory) {

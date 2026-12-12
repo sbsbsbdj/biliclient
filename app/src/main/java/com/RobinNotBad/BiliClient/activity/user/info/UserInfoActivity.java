@@ -49,7 +49,7 @@ public class UserInfoActivity extends BaseActivity {
         fragmentList.add(acFragment);
         //UserSeasonFragment ssFragment = UserSeasonFragment.newInstance(mid);
         //fragmentList.add(ssFragment);
-        viewPager.setOffscreenPageLimit(fragmentList.size());
+        viewPager.setOffscreenPageLimit(1);
 
         ViewPagerFragmentAdapter vpfAdapter = new ViewPagerFragmentAdapter(getSupportFragmentManager(), fragmentList);
 

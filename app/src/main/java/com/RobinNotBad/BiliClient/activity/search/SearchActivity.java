@@ -104,7 +104,7 @@ public class SearchActivity extends InstanceActivity {
             searchBar = findViewById(R.id.searchbar);
             historyRecyclerview = findViewById(R.id.history_recyclerview);
             suggestionsRecyclerview = findViewById(R.id.suggestions_recyclerview);
-            viewPager.setOffscreenPageLimit(4);
+            viewPager.setOffscreenPageLimit(1);
 
             keywordInput.setOnFocusChangeListener((view, b) -> {
                 if (b) {

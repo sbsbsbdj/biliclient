@@ -77,7 +77,7 @@ public class VideoInfoActivity extends BaseActivity {
         replyFragment = ReplyFragment.newInstance(aid, 1, seek_reply == -1, seek_reply);
         fragmentList.add(replyFragment);
 
-        viewPager.setOffscreenPageLimit(fragmentList.size());
+        viewPager.setOffscreenPageLimit(1);
         ViewPagerFragmentAdapter vpfAdapter = new ViewPagerFragmentAdapter(getSupportFragmentManager(), fragmentList);
         viewPager.setAdapter(vpfAdapter);
         if (seek_reply != -1) viewPager.setCurrentItem(1);
@@ -105,7 +105,7 @@ public class VideoInfoActivity extends BaseActivity {
                 VideoRcmdFragment vrFragment = VideoRcmdFragment.newInstance(videoInfo.aid);
                 fragmentList.add(vrFragment);
             }
-            viewPager.setOffscreenPageLimit(fragmentList.size());
+            viewPager.setOffscreenPageLimit(1);
             ViewPagerFragmentAdapter vpfAdapter = new ViewPagerFragmentAdapter(getSupportFragmentManager(), fragmentList);
             viewPager.setAdapter(vpfAdapter);
             if (seek_reply != -1) viewPager.setCurrentItem(1);

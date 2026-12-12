@@ -11,14 +11,16 @@ import android.widget.ImageView;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
+import androidx.recyclerview.widget.DiffUtil;
 import androidx.recyclerview.widget.RecyclerView;
 
 import com.RobinNotBad.BiliClient.BiliTerminal;
 import com.RobinNotBad.BiliClient.R;
 import com.RobinNotBad.BiliClient.activity.video.local.LocalPageChooseActivity;
 import com.RobinNotBad.BiliClient.api.PlayerApi;
-import com.RobinNotBad.BiliClient.listener.OnItemLongClickListener;
+import com.RobinNotBad.BiliClient.helper.sql.LocalPlaybackStore;
 import com.RobinNotBad.BiliClient.model.CacheCategory;
+import com.RobinNotBad.BiliClient.model.LocalEpisode;
 import com.RobinNotBad.BiliClient.model.LocalVideo;
 import com.RobinNotBad.BiliClient.model.PlayerData;
 import com.RobinNotBad.BiliClient.util.GlideUtil;
@@ -31,8 +33,9 @@ import com.bumptech.glide.request.RequestOptions;
 
 import java.util.ArrayList;
 import java.util.Locale;
+import java.util.Objects;
 
-public class LocalVideoAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
+public class LocalVideoAdapter extends RecyclerView.Adapter<LocalVideoAdapter.Holder> {
     private static final int TYPE_CREATE = 0;
     private static final int TYPE_DOWNLOAD = 1;
     private static final int TYPE_CATEGORY = 2;
@@ -40,36 +43,63 @@ public class LocalVideoAdapter extends RecyclerView.Adapter<RecyclerView.ViewHol
     private static final int TYPE_VIDEO = 4;
 
     private final Context context;
-    private final ArrayList<CacheCategory> categories;
-    private final ArrayList<LocalVideo> videos;
     private final boolean categoryDetail;
-    private OnCreateClickListener createClickListener;
-    private OnItemClickListener categoryClickListener;
-    private OnItemLongClickListener categoryLongClickListener;
-    private OnItemLongClickListener videoLongClickListener;
+    private ArrayList<Row> rows = new ArrayList<>();
+    private OnPrimaryActionListener primaryActionListener;
+    private OnCategoryActionListener categoryClickListener;
+    private OnCategoryActionListener categoryLongClickListener;
+    private OnVideoActionListener videoLongClickListener;
     private View.OnClickListener downloadClickListener;
 
-    public LocalVideoAdapter(Context context, ArrayList<CacheCategory> categories,
-                             ArrayList<LocalVideo> videos, boolean categoryDetail) {
+    public LocalVideoAdapter(Context context, boolean categoryDetail) {
         this.context = context;
-        this.categories = categories;
-        this.videos = videos;
         this.categoryDetail = categoryDetail;
+        setHasStableIds(true);
     }
 
-    public void setOnCreateClickListener(OnCreateClickListener listener) {
-        createClickListener = listener;
+    public void submitData(ArrayList<CacheCategory> categories,
+                           ArrayList<LocalVideo> videos) {
+        ArrayList<Row> newRows = buildRows(categories, videos);
+        ArrayList<Row> oldRows = rows;
+        DiffUtil.DiffResult diff = DiffUtil.calculateDiff(new DiffUtil.Callback() {
+            @Override
+            public int getOldListSize() {
+                return oldRows.size();
+            }
+
+            @Override
+            public int getNewListSize() {
+                return newRows.size();
+            }
+
+            @Override
+            public boolean areItemsTheSame(int oldPosition, int newPosition) {
+                return oldRows.get(oldPosition).key.equals(newRows.get(newPosition).key);
+            }
+
+            @Override
+            public boolean areContentsTheSame(int oldPosition, int newPosition) {
+                return oldRows.get(oldPosition).contentSignature()
+                        .equals(newRows.get(newPosition).contentSignature());
+            }
+        });
+        rows = newRows;
+        diff.dispatchUpdatesTo(this);
     }
 
-    public void setOnCategoryClickListener(OnItemClickListener listener) {
+    public void setOnPrimaryActionListener(OnPrimaryActionListener listener) {
+        primaryActionListener = listener;
+    }
+
+    public void setOnCategoryClickListener(OnCategoryActionListener listener) {
         categoryClickListener = listener;
     }
 
-    public void setOnCategoryLongClickListener(OnItemLongClickListener listener) {
+    public void setOnCategoryLongClickListener(OnCategoryActionListener listener) {
         categoryLongClickListener = listener;
     }
 
-    public void setOnVideoLongClickListener(OnItemLongClickListener listener) {
+    public void setOnVideoLongClickListener(OnVideoActionListener listener) {
         videoLongClickListener = listener;
     }
 
@@ -77,19 +107,34 @@ public class LocalVideoAdapter extends RecyclerView.Adapter<RecyclerView.ViewHol
         downloadClickListener = listener;
     }
 
+    private ArrayList<Row> buildRows(ArrayList<CacheCategory> categories,
+                                     ArrayList<LocalVideo> videos) {
+        ArrayList<Row> result = new ArrayList<>();
+        result.add(Row.special(TYPE_CREATE, categoryDetail
+                ? "create:add-video" : "create:category"));
+        if (!categoryDetail) {
+            result.add(Row.special(TYPE_DOWNLOAD, "download:list"));
+            for (CacheCategory category : categories)
+                result.add(Row.category(category));
+            result.add(Row.section("section:unclassified", videos.size()));
+        }
+        for (LocalVideo video : videos) result.add(Row.video(video));
+        return result;
+    }
+
+    @Override
+    public long getItemId(int position) {
+        return rows.get(position).key.hashCode();
+    }
+
     @Override
     public int getItemViewType(int position) {
-        if (categoryDetail) return position == 0 ? TYPE_CREATE : TYPE_VIDEO;
-        if (position == 0) return TYPE_CREATE;
-        if (position == 1) return TYPE_DOWNLOAD;
-        if (position <= categories.size() + 1) return TYPE_CATEGORY;
-        if (position == categories.size() + 2) return TYPE_SECTION;
-        return TYPE_VIDEO;
+        return rows.get(position).type;
     }
 
     @NonNull
     @Override
-    public RecyclerView.ViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
+    public Holder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
         int layout;
         if (viewType == TYPE_CREATE) layout = R.layout.cell_create_folder_button;
         else if (viewType == TYPE_DOWNLOAD) layout = R.layout.cell_goto;
@@ -100,131 +145,125 @@ public class LocalVideoAdapter extends RecyclerView.Adapter<RecyclerView.ViewHol
     }
 
     @Override
-    public void onBindViewHolder(@NonNull RecyclerView.ViewHolder holder, int position) {
-        Holder item = (Holder) holder;
-        int type = getItemViewType(position);
-        if (type == TYPE_CREATE) {
+    public void onBindViewHolder(@NonNull Holder item, int position) {
+        Row row = rows.get(position);
+        if (row.type == TYPE_CREATE) {
             item.title.setText(categoryDetail ? "+ 添加视频" : "+ 创建分类");
             item.itemView.setOnClickListener(view -> {
-                if (createClickListener != null) createClickListener.onCreateClick();
+                if (primaryActionListener != null) primaryActionListener.onPrimaryAction();
             });
             item.itemView.setOnLongClickListener(null);
-            return;
-        }
-
-        if (type == TYPE_DOWNLOAD) {
+        } else if (row.type == TYPE_DOWNLOAD) {
             item.title.setText("下载任务");
             item.itemView.setOnClickListener(downloadClickListener);
             item.itemView.setOnLongClickListener(null);
-            return;
-        }
-
-        if (type == TYPE_CATEGORY) {
-            int index = position - 2;
-            CacheCategory category = categories.get(index);
+        } else if (row.type == TYPE_CATEGORY) {
+            CacheCategory category = row.category;
             item.title.setText(category.name);
             item.extra.setText(String.valueOf(category.videoCount));
-            if (category.cover == null || category.cover.isEmpty()) {
+            if (category.cover == null || category.cover.isEmpty())
                 item.cover.setImageResource(R.mipmap.placeholder);
-            } else {
+            else
                 Glide.with(BiliTerminal.context).asDrawable().load(category.cover)
                         .transition(GlideUtil.getTransitionOptions())
                         .apply(RequestOptions.bitmapTransform(
                                 new RoundedCorners(ToolsUtil.dp2px(5))))
-                        .diskCacheStrategy(DiskCacheStrategy.NONE)
+                        .diskCacheStrategy(DiskCacheStrategy.RESOURCE)
                         .placeholder(R.mipmap.placeholder)
                         .into(item.cover);
-            }
             item.itemView.setOnClickListener(view -> {
                 if (categoryClickListener != null)
-                    categoryClickListener.onItemClick(index);
+                    categoryClickListener.onCategoryAction(category);
             });
             item.itemView.setOnLongClickListener(view -> {
                 if (categoryLongClickListener == null) return false;
-                categoryLongClickListener.onItemLongClick(index);
+                categoryLongClickListener.onCategoryAction(category);
                 return true;
             });
-            return;
-        }
-
-        if (type == TYPE_SECTION) {
-            item.title.setText(CacheCategoryName.UNCLASSIFIED
-                    + "（" + videos.size() + "）");
+        } else if (row.type == TYPE_SECTION) {
+            item.title.setText("未分类（" + row.sectionCount + "）");
             item.itemView.setOnClickListener(null);
             item.itemView.setOnLongClickListener(null);
-            return;
+        } else {
+            LocalVideo video = row.video;
+            showVideo(item, video);
+            item.itemView.setOnClickListener(view -> playVideo(video));
+            item.itemView.setOnLongClickListener(view -> {
+                if (videoLongClickListener == null) return false;
+                videoLongClickListener.onVideoAction(video);
+                return true;
+            });
         }
-
-        int videoIndex = categoryDetail
-                ? position - 1 : position - categories.size() - 3;
-        if (videoIndex < 0 || videoIndex >= videos.size()) return;
-        LocalVideo video = videos.get(videoIndex);
-        showVideo(item, video);
-        item.itemView.setOnClickListener(view -> playVideo(video));
-        item.itemView.setOnLongClickListener(view -> {
-            if (videoLongClickListener == null) return false;
-            videoLongClickListener.onItemLongClick(videoIndex);
-            return true;
-        });
     }
 
     private void showVideo(Holder item, LocalVideo video) {
         item.title.setText(video.title);
         String size = String.format(Locale.CHINA, "%.2f",
                 video.size / 1000000f) + "MB";
-        item.extra.setText(categoryDetail ? size : size);
+        String progress = video.progressLabel();
+        item.extra.setText(progress.isEmpty() ? size : size + " · " + progress);
         Glide.with(BiliTerminal.context).asDrawable().load(video.cover)
                 .transition(GlideUtil.getTransitionOptions())
                 .apply(RequestOptions.bitmapTransform(
                         new RoundedCorners(ToolsUtil.dp2px(5))))
-                .diskCacheStrategy(DiskCacheStrategy.NONE)
+                .diskCacheStrategy(DiskCacheStrategy.RESOURCE)
                 .placeholder(R.mipmap.placeholder)
                 .into(item.cover);
     }
 
     private void playVideo(LocalVideo localVideo) {
-        if (localVideo.videoFileList == null || localVideo.videoFileList.isEmpty()) return;
-        if (localVideo.videoFileList.size() == 1) {
-            PlayerData playerData = new PlayerData(PlayerData.TYPE_LOCAL);
-            String mediaPath = localVideo.videoFileList.get(0);
-            playerData.videoUrl = mediaPath;
-            if (localVideo.danmakuFileList != null
-                    && !localVideo.danmakuFileList.isEmpty())
-                playerData.danmakuUrl = localVideo.danmakuFileList.get(0);
-            playerData.title = localVideo.title;
-            try {
-                Intent player = PlayerApi.jumpToPlayer(playerData);
-                if (mediaPath.endsWith("audio.m4a"))
-                    player.putExtra("audio_only", true);
-                context.startActivity(player);
-            } catch (ActivityNotFoundException e) {
-                MsgUtil.showMsg("跳转失败");
-            }
+        if (localVideo.episodes.isEmpty()) return;
+        if (localVideo.isSingleEpisode()) {
+            openEpisode(localVideo, localVideo.firstEpisode());
         } else {
             Intent intent = new Intent(context, LocalPageChooseActivity.class)
-                    .putExtra("pageList", localVideo.pageList)
-                    .putExtra("videoFileList", localVideo.videoFileList)
-                    .putExtra("danmakuFileList", localVideo.danmakuFileList)
-                    .putExtra("title", localVideo.title);
+                    .putExtra("cacheKey", localVideo.cacheKey)
+                    .putExtra("title", localVideo.title)
+                    .putParcelableArrayListExtra("episodes", localVideo.episodes);
             context.startActivity(intent);
+        }
+    }
+
+    private void openEpisode(LocalVideo localVideo, LocalEpisode episode) {
+        PlayerData playerData = new PlayerData(PlayerData.TYPE_LOCAL);
+        playerData.videoUrl = episode.mediaPath;
+        playerData.danmakuUrl = episode.danmakuPath;
+        playerData.title = episode.title;
+        playerData.aid = episode.aid;
+        playerData.cid = episode.cid;
+        playerData.progress = (int) episode.positionMs;
+        playerData.localPlaybackKey = LocalPlaybackStore.progressKey(
+                localVideo.cacheKey, episode);
+        playerData.localCacheKey = localVideo.cacheKey;
+        playerData.localEpisodeKey = episode.episodeKey;
+        try {
+            Intent player = PlayerApi.jumpToPlayer(playerData);
+            if (episode.mediaPath.endsWith("audio.m4a"))
+                player.putExtra("audio_only", true);
+            context.startActivity(player);
+        } catch (ActivityNotFoundException e) {
+            MsgUtil.showMsg("跳转失败");
         }
     }
 
     @Override
     public int getItemCount() {
-        if (categoryDetail) return videos.size() + 1;
-        return categories.size() + videos.size() + 3;
+        return rows.size();
     }
 
-    public interface OnCreateClickListener {
-        void onCreateClick();
+    public interface OnPrimaryActionListener {
+        void onPrimaryAction();
     }
 
-    public interface OnItemClickListener {
-        void onItemClick(int position);
+    public interface OnCategoryActionListener {
+        void onCategoryAction(CacheCategory category);
     }
 
-    private static class Holder extends RecyclerView.ViewHolder {
+    public interface OnVideoActionListener {
+        void onVideoAction(LocalVideo video);
+    }
+
+    public static class Holder extends RecyclerView.ViewHolder {
         final TextView title;
         final TextView extra;
         final ImageView cover;
@@ -251,7 +290,48 @@ public class LocalVideoAdapter extends RecyclerView.Adapter<RecyclerView.ViewHol
         }
     }
 
-    private static class CacheCategoryName {
-        static final String UNCLASSIFIED = "未分类";
+    private static class Row {
+        final int type;
+        final String key;
+        final CacheCategory category;
+        final LocalVideo video;
+        final int sectionCount;
+
+        private Row(int type, String key, CacheCategory category,
+                    LocalVideo video, int sectionCount) {
+            this.type = type;
+            this.key = key;
+            this.category = category;
+            this.video = video;
+            this.sectionCount = sectionCount;
+        }
+
+        static Row special(int type, String key) {
+            return new Row(type, key, null, null, 0);
+        }
+
+        static Row category(CacheCategory category) {
+            return new Row(TYPE_CATEGORY, "category:" + category.id,
+                    category, null, 0);
+        }
+
+        static Row section(String key, int count) {
+            return new Row(TYPE_SECTION, key, null, null, count);
+        }
+
+        static Row video(LocalVideo video) {
+            return new Row(TYPE_VIDEO, "video:" + video.cacheKey,
+                    null, video, 0);
+        }
+
+        String contentSignature() {
+            if (type == TYPE_CATEGORY)
+                return category.name + "|" + category.videoCount + "|" + category.cover;
+            if (type == TYPE_VIDEO)
+                return video.title + "|" + video.size + "|" + video.progressLabel()
+                        + "|" + video.cover;
+            if (type == TYPE_SECTION) return String.valueOf(sectionCount);
+            return key;
+        }
     }
 }

@@ -55,6 +55,7 @@ import com.RobinNotBad.BiliClient.api.PlayerApi;
 import com.RobinNotBad.BiliClient.api.VideoInfoApi;
 import com.RobinNotBad.BiliClient.api.WatchLaterApi;
 import com.RobinNotBad.BiliClient.helper.sql.CacheCategoryStore;
+import com.RobinNotBad.BiliClient.helper.sql.LocalPlaybackStore;
 import com.RobinNotBad.BiliClient.model.PlayerData;
 import com.RobinNotBad.BiliClient.model.VideoInfo;
 import com.RobinNotBad.BiliClient.ui.widget.RadiusBackgroundSpan;
@@ -674,8 +675,10 @@ public class VideoInfoFragment extends BaseFragment {
                 .setPositiveButton("删除", (dialog, which) ->
                         CenterThreadPool.run(() -> {
                             FileUtil.deleteFolder(downPath);
-                            if (!downPath.exists())
+                            if (!downPath.exists()) {
                                 CacheCategoryStore.removeVideo(downPath.getName());
+                                LocalPlaybackStore.deleteCacheProgress(downPath.getName());
+                            }
                             MsgUtil.showMsg(downPath.exists()
                                     ? "视频文件删除失败" : "已清除此视频的缓存文件");
                         }))

@@ -15,6 +15,7 @@ import com.RobinNotBad.BiliClient.R;
 import com.RobinNotBad.BiliClient.activity.base.InstanceActivity;
 import com.RobinNotBad.BiliClient.adapter.video.LocalVideoAdapter;
 import com.RobinNotBad.BiliClient.helper.sql.CacheCategoryStore;
+import com.RobinNotBad.BiliClient.helper.sql.LocalPlaybackStore;
 import com.RobinNotBad.BiliClient.model.CacheCategory;
 import com.RobinNotBad.BiliClient.model.LocalVideo;
 import com.RobinNotBad.BiliClient.util.CenterThreadPool;
@@ -87,11 +88,13 @@ public class LocalListActivity extends InstanceActivity {
             ArrayList<CacheCategory> loadedCategories = CacheCategoryStore.getCategories();
             Map<Long, Integer> counts = new HashMap<>();
             for (LocalVideo video : scanned) {
-                int count = counts.getOrDefault(video.categoryId, 0);
-                counts.put(video.categoryId, count + 1);
+                Integer count = counts.get(video.categoryId);
+                counts.put(video.categoryId, count == null ? 1 : count + 1);
             }
-            for (CacheCategory category : loadedCategories)
-                category.videoCount = counts.getOrDefault(category.id, 0);
+            for (CacheCategory category : loadedCategories) {
+                Integer count = counts.get(category.id);
+                category.videoCount = count == null ? 0 : count;
+            }
             for (CacheCategory category : loadedCategories) {
                 String cover = "";
                 for (LocalVideo video : scanned) {
@@ -126,9 +129,9 @@ public class LocalListActivity extends InstanceActivity {
         visibleVideos.addAll(loadedVideos);
 
         if (adapter == null) {
-            adapter = new LocalVideoAdapter(this, categories, visibleVideos,
+            adapter = new LocalVideoAdapter(this,
                     categoryId != CacheCategoryStore.UNCLASSIFIED);
-            adapter.setOnCreateClickListener(this::onPrimaryCreateClick);
+            adapter.setOnPrimaryActionListener(this::onPrimaryCreateClick);
             adapter.setOnCategoryClickListener(this::openCategory);
             adapter.setOnCategoryLongClickListener(this::showCategoryActions);
             adapter.setOnVideoLongClickListener(this::handleVideoLongPress);
@@ -136,9 +139,8 @@ public class LocalListActivity extends InstanceActivity {
                     startActivity(new Intent(this, DownloadListActivity.class)));
             recyclerView.setLayoutManager(getLayoutManager());
             recyclerView.setAdapter(adapter);
-        } else {
-            adapter.notifyDataSetChanged();
         }
+        adapter.submitData(new ArrayList<>(categories), new ArrayList<>(visibleVideos));
         swipeRefreshLayout.setRefreshing(false);
         started = true;
         checkEmpty();
@@ -165,17 +167,13 @@ public class LocalListActivity extends InstanceActivity {
                 .putExtra("categoryName", categoryName));
     }
 
-    private void openCategory(int position) {
-        if (position < 0 || position >= categories.size()) return;
-        CacheCategory category = categories.get(position);
+    private void openCategory(CacheCategory category) {
         startActivity(new Intent(this, LocalListActivity.class)
                 .putExtra("categoryId", category.id)
                 .putExtra("categoryName", category.name));
     }
 
-    private void showCategoryActions(int position) {
-        if (position < 0 || position >= categories.size()) return;
-        CacheCategory category = categories.get(position);
+    private void showCategoryActions(CacheCategory category) {
         String[] actions = {"重命名", "删除分类"};
         new AlertDialog.Builder(this)
                 .setTitle(category.name)
@@ -206,9 +204,7 @@ public class LocalListActivity extends InstanceActivity {
         });
     }
 
-    private void handleVideoLongPress(int position) {
-        if (position < 0 || position >= visibleVideos.size()) return;
-        LocalVideo video = visibleVideos.get(position);
+    private void handleVideoLongPress(LocalVideo video) {
         long now = System.currentTimeMillis();
         if (video.cacheKey.equals(pendingVideoKey)
                 && now - pendingVideoTimestamp <= DOUBLE_LONG_PRESS_TIMEOUT) {
@@ -243,7 +239,10 @@ public class LocalListActivity extends InstanceActivity {
             File directory = new File(FileUtil.getVideoDownloadPath(), video.cacheKey);
             if (directory.exists()) FileUtil.deleteFolder(directory);
             boolean deleted = !directory.exists();
-            if (deleted) CacheCategoryStore.removeVideo(video.cacheKey);
+            if (deleted) {
+                CacheCategoryStore.removeVideo(video.cacheKey);
+                LocalPlaybackStore.deleteCacheProgress(video.cacheKey);
+            }
             runOnUiThread(() -> {
                 if (deleted) {
                     MsgUtil.showMsg("缓存视频已删除");

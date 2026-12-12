@@ -31,6 +31,9 @@ public class PlayerData implements Parcelable {
     public int currentPageIndex = 0;
     public DashData dashData; // DASH格式数据
     public String audioUrl = ""; // 单独的音频URL（用于仅音频下载）
+    public String localPlaybackKey = "";
+    public String localCacheKey = "";
+    public String localEpisodeKey = "";
 
     public PlayerData() {
     }
@@ -57,6 +60,9 @@ public class PlayerData implements Parcelable {
         in.readList(cids, Long.class.getClassLoader());
         currentPageIndex = in.readInt();
         audioUrl = in.readString();
+        localPlaybackKey = in.readString();
+        localCacheKey = in.readString();
+        localEpisodeKey = in.readString();
         // dashData不序列化，下载时会重新获取
     }
 
@@ -95,6 +101,9 @@ public class PlayerData implements Parcelable {
         dest.writeList(cids);
         dest.writeInt(currentPageIndex);
         dest.writeString(audioUrl);
+        dest.writeString(localPlaybackKey);
+        dest.writeString(localCacheKey);
+        dest.writeString(localEpisodeKey);
         // dashData不序列化，下载时会重新获取
     }
 

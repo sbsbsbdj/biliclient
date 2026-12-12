@@ -61,6 +61,7 @@ import com.RobinNotBad.BiliClient.event.SnackEvent;
 import com.RobinNotBad.BiliClient.model.DmSegMobileReply;
 import com.RobinNotBad.BiliClient.model.HighEnergyData;
 import com.RobinNotBad.BiliClient.model.InteractionVideoData;
+import com.RobinNotBad.BiliClient.model.LocalEpisode;
 import com.RobinNotBad.BiliClient.model.PlayerData;
 import com.RobinNotBad.BiliClient.model.Subtitle;
 import com.RobinNotBad.BiliClient.model.SubtitleLink;
@@ -70,6 +71,7 @@ import com.RobinNotBad.BiliClient.ui.widget.HighEnergyProgressBar;
 import com.RobinNotBad.BiliClient.ui.widget.recycler.CustomLinearManager;
 import com.RobinNotBad.BiliClient.util.CenterThreadPool;
 import com.RobinNotBad.BiliClient.util.Logu;
+import com.RobinNotBad.BiliClient.util.LocalPlaybackTracker;
 import com.RobinNotBad.BiliClient.util.MsgUtil;
 import com.RobinNotBad.BiliClient.util.NetWorkUtil;
 import com.RobinNotBad.BiliClient.util.SharedPreferencesUtil;
@@ -197,6 +199,10 @@ public class PlayerActivity extends Activity implements IjkMediaPlayer.OnPrepare
     public String online_number = "0";
 
     private long aid, cid, mid;
+    private LocalPlaybackTracker localPlaybackTracker;
+    private String localPlaybackKey = "";
+    private String localCacheKey = "";
+    private String localEpisodeKey = "";
 
     private ArrayList<String> pagenames;
     private ArrayList<Long> cids;
@@ -250,6 +256,12 @@ public class PlayerActivity extends Activity implements IjkMediaPlayer.OnPrepare
 
         progress_history = intent.getIntExtra("progress", 0);
         Logu.d("history", String.valueOf(progress_history));
+        localPlaybackKey = intent.getStringExtra("local_playback_key");
+        if (localPlaybackKey == null) localPlaybackKey = "";
+        localCacheKey = intent.getStringExtra("local_cache_key");
+        if (localCacheKey == null) localCacheKey = "";
+        localEpisodeKey = intent.getStringExtra("local_episode_key");
+        if (localEpisodeKey == null) localEpisodeKey = "";
 
         isLiveMode = intent.getBooleanExtra("live_mode", false);
         isOnlineVideo = video_url.contains("http");
@@ -282,6 +294,22 @@ public class PlayerActivity extends Activity implements IjkMediaPlayer.OnPrepare
         return true;
     }
 
+    private void initLocalPlaybackTracker() {
+        if (isOnlineVideo || localPlaybackKey.isEmpty()) return;
+        try {
+            LocalEpisode episode = new LocalEpisode();
+            episode.aid = aid;
+            episode.cid = cid;
+            episode.episodeKey = localEpisodeKey;
+            localPlaybackTracker = new LocalPlaybackTracker(
+                    localPlaybackKey, localCacheKey, episode);
+            progress_history = localPlaybackTracker.getInitialPosition();
+        } catch (Exception e) {
+            Logu.w("播放进度", "初始化失败，按普通本地播放继续：" + e);
+            localPlaybackTracker = null;
+        }
+    }
+
     @SuppressLint("SimpleDateFormat")
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -304,6 +332,7 @@ public class PlayerActivity extends Activity implements IjkMediaPlayer.OnPrepare
             finish();
             return;
         }
+        initLocalPlaybackTracker();
 
         initUI();
 
@@ -847,6 +876,8 @@ public class PlayerActivity extends Activity implements IjkMediaPlayer.OnPrepare
 
         ijkPlayer.setOnCompletionListener(iMediaPlayer -> {
             finishWatching = true;
+            if (localPlaybackTracker != null)
+                localPlaybackTracker.onCompletion(ijkPlayer.getDuration());
             
             if (interactionData != null && interactionData.edges != null && 
                 interactionData.edges.questions != null && !questionShown) {
@@ -863,6 +894,8 @@ public class PlayerActivity extends Activity implements IjkMediaPlayer.OnPrepare
             
             if (loop_enabled) {
                 ijkPlayer.seekTo(0);
+                if (localPlaybackTracker != null)
+                    localPlaybackTracker.onSeek(0);
                 if (hasDanmaku && mDanmakuView != null) {
                     mDanmakuView.seekTo(0L);
                 }
@@ -1018,7 +1051,8 @@ public class PlayerActivity extends Activity implements IjkMediaPlayer.OnPrepare
             updateAudioOnlyUI();
         }
 
-        if (SharedPreferencesUtil.getBoolean("player_from_last", true) && !isLiveMode) {
+        if ((!isOnlineVideo || SharedPreferencesUtil.getBoolean(
+                "player_from_last", true)) && !isLiveMode) {
             if (progress_history > 5) {
                 ijkPlayer.seekTo(progress_history);
                 if (hasDanmaku && mDanmakuView != null) {
@@ -1124,6 +1158,9 @@ public class PlayerActivity extends Activity implements IjkMediaPlayer.OnPrepare
                     video_now = (int) ijkPlayer.getCurrentPosition();
                     if (video_now_last != video_now) { // 检测进度是否在变动
                         video_now_last = video_now;
+                        if (localPlaybackTracker != null)
+                            localPlaybackTracker.onPlaybackTick(
+                                    video_now, video_all);
                         float curr_sec = video_now / 1000f;
                         runOnUiThread(() -> {
                             if (isLiveMode) {
@@ -1513,6 +1550,8 @@ public class PlayerActivity extends Activity implements IjkMediaPlayer.OnPrepare
                     interactionData.edges.questions != null && !questionShown) {
                     if (!questionShown) {
                         ijkPlayer.seekTo(0);
+                        if (localPlaybackTracker != null)
+                            localPlaybackTracker.onSeek(0);
                         if (hasDanmaku && mDanmakuView != null) {
                             mDanmakuView.seekTo(0L);
                         }
@@ -1520,6 +1559,8 @@ public class PlayerActivity extends Activity implements IjkMediaPlayer.OnPrepare
                     }
                 } else {
                     ijkPlayer.seekTo(0);
+                    if (localPlaybackTracker != null)
+                        localPlaybackTracker.onSeek(0);
                     if (hasDanmaku && mDanmakuView != null) {
                         mDanmakuView.seekTo(0L);
                     }
@@ -1622,6 +1663,10 @@ public class PlayerActivity extends Activity implements IjkMediaPlayer.OnPrepare
         isPlaying = false;
         if (ijkPlayer != null && isPrepared) {
             ijkPlayer.pause();
+            if (localPlaybackTracker != null)
+                localPlaybackTracker.onPause(
+                        ijkPlayer.getCurrentPosition(),
+                        ijkPlayer.getDuration());
             if (hasDanmaku && mDanmakuView != null) {
                 mDanmakuView.pause();
             }
@@ -1673,6 +1718,9 @@ public class PlayerActivity extends Activity implements IjkMediaPlayer.OnPrepare
     protected void onPause() {
         super.onPause();
         Logu.v("onPause");
+        if (localPlaybackTracker != null && ijkPlayer != null && isPrepared)
+            localPlaybackTracker.onPause(
+                    ijkPlayer.getCurrentPosition(), ijkPlayer.getDuration());
         if (!SharedPreferencesUtil.getBoolean("player_background", false)) {
             playerPause();
         }
@@ -2098,6 +2146,8 @@ public class PlayerActivity extends Activity implements IjkMediaPlayer.OnPrepare
                 if (isPrepared && !destroyed) {
                     int seekPos = seekbar_progress.getProgress();
                     ijkPlayer.seekTo(seekPos);
+                    if (localPlaybackTracker != null)
+                        localPlaybackTracker.onSeek(seekPos);
                     if (hasDanmaku && mDanmakuView != null) {
                         mDanmakuView.seekTo((long) seekPos);
                     }
@@ -2166,6 +2216,8 @@ public class PlayerActivity extends Activity implements IjkMediaPlayer.OnPrepare
     private void seekToPosition(long position) {
         if (ijkPlayer != null && isPrepared) {
             ijkPlayer.seekTo(position);
+            if (localPlaybackTracker != null)
+                localPlaybackTracker.onSeek(position);
             if (hasDanmaku && mDanmakuView != null) {
                 mDanmakuView.seekTo(position);
             }
@@ -3152,6 +3204,10 @@ public class PlayerActivity extends Activity implements IjkMediaPlayer.OnPrepare
         if (isPlaying)
             playerPause();
         if (ijkPlayer != null) {
+            if (localPlaybackTracker != null)
+                localPlaybackTracker.finish(
+                        ijkPlayer.getCurrentPosition(),
+                        ijkPlayer.getDuration());
             Intent result = new Intent();
             result.putExtra("progress", (int) ijkPlayer.getCurrentPosition());
             Logu.d("进度回传", String.valueOf(ijkPlayer.getCurrentPosition()));

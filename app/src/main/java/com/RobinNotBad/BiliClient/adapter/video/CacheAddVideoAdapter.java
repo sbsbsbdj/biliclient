@@ -9,6 +9,7 @@ import android.widget.ImageView;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
+import androidx.recyclerview.widget.DiffUtil;
 import androidx.recyclerview.widget.RecyclerView;
 
 import com.RobinNotBad.BiliClient.R;
@@ -25,14 +26,51 @@ import java.util.Locale;
 
 public class CacheAddVideoAdapter extends RecyclerView.Adapter<CacheAddVideoAdapter.Holder> {
     private final Context context;
-    private final ArrayList<LocalVideo> videos;
+    private ArrayList<LocalVideo> videos = new ArrayList<>();
     private final OnVideoClickListener clickListener;
 
-    public CacheAddVideoAdapter(Context context, ArrayList<LocalVideo> videos,
+    public CacheAddVideoAdapter(Context context,
                                 OnVideoClickListener clickListener) {
         this.context = context;
-        this.videos = videos;
         this.clickListener = clickListener;
+        setHasStableIds(true);
+    }
+
+    public void submitList(ArrayList<LocalVideo> newVideos) {
+        ArrayList<LocalVideo> oldVideos = videos;
+        DiffUtil.DiffResult diff = DiffUtil.calculateDiff(new DiffUtil.Callback() {
+            @Override
+            public int getOldListSize() {
+                return oldVideos.size();
+            }
+
+            @Override
+            public int getNewListSize() {
+                return newVideos.size();
+            }
+
+            @Override
+            public boolean areItemsTheSame(int oldPosition, int newPosition) {
+                return oldVideos.get(oldPosition).cacheKey
+                        .equals(newVideos.get(newPosition).cacheKey);
+            }
+
+            @Override
+            public boolean areContentsTheSame(int oldPosition, int newPosition) {
+                LocalVideo oldVideo = oldVideos.get(oldPosition);
+                LocalVideo newVideo = newVideos.get(newPosition);
+                return oldVideo.title.equals(newVideo.title)
+                        && oldVideo.size == newVideo.size
+                        && oldVideo.cover.equals(newVideo.cover);
+            }
+        });
+        videos = newVideos;
+        diff.dispatchUpdatesTo(this);
+    }
+
+    @Override
+    public long getItemId(int position) {
+        return videos.get(position).cacheKey.hashCode();
     }
 
     @NonNull
@@ -53,7 +91,7 @@ public class CacheAddVideoAdapter extends RecyclerView.Adapter<CacheAddVideoAdap
                 .transition(GlideUtil.getTransitionOptions())
                 .apply(RequestOptions.bitmapTransform(
                         new RoundedCorners(ToolsUtil.dp2px(5))))
-                .diskCacheStrategy(DiskCacheStrategy.NONE)
+                .diskCacheStrategy(DiskCacheStrategy.RESOURCE)
                 .placeholder(R.mipmap.placeholder)
                 .into(holder.cover);
         holder.itemView.setOnClickListener(view ->
