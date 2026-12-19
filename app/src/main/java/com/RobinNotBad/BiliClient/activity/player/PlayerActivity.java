@@ -301,8 +301,10 @@ public class PlayerActivity extends Activity implements IjkMediaPlayer.OnPrepare
             episode.aid = aid;
             episode.cid = cid;
             episode.episodeKey = localEpisodeKey;
+            long currentMid = SharedPreferencesUtil.getLong(
+                    SharedPreferencesUtil.mid, 0);
             localPlaybackTracker = new LocalPlaybackTracker(
-                    localPlaybackKey, localCacheKey, episode);
+                    localPlaybackKey, localCacheKey, episode, currentMid);
             progress_history = localPlaybackTracker.getInitialPosition();
         } catch (Exception e) {
             Logu.w("播放进度", "初始化失败，按普通本地播放继续：" + e);

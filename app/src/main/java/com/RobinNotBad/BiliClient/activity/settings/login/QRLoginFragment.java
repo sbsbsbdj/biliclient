@@ -26,6 +26,7 @@ import com.RobinNotBad.BiliClient.util.CenterThreadPool;
 import com.RobinNotBad.BiliClient.util.Logu;
 import com.RobinNotBad.BiliClient.util.MsgUtil;
 import com.RobinNotBad.BiliClient.util.NetWorkUtil;
+import com.RobinNotBad.BiliClient.util.OfflinePlaybackReporter;
 import com.RobinNotBad.BiliClient.util.SharedPreferencesUtil;
 import com.google.android.material.card.MaterialCardView;
 
@@ -222,6 +223,7 @@ public class QRLoginFragment extends Fragment {
                             if (instance != null && !instance.isDestroyed()) instance.finish();
 
                             NetWorkUtil.refreshHeaders();
+                            OfflinePlaybackReporter.scheduleSync();
 
                             LoginApi.requestSSOs();
                             if (loginJson.getJSONObject("data").has("url")) {

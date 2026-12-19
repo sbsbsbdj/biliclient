@@ -6,6 +6,7 @@ import com.RobinNotBad.BiliClient.util.NetWorkUtil;
 import com.RobinNotBad.BiliClient.util.SharedPreferencesUtil;
 import com.RobinNotBad.BiliClient.util.StringUtil;
 
+import okhttp3.Response;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -23,13 +24,17 @@ public class HistoryApi {
      * @param progress 观看进度，单位为s
      * @throws IOException
      */
-    public static void reportHistory(long aid, long cid, long progress) throws IOException {
+    public static int reportHistory(long aid, long cid, long progress)
+            throws IOException, JSONException {
         String url = "https://api.bilibili.com/x/v2/history/report";
         String per = "aid=" + aid + "&cid=" + cid
                 + "&progress=" + (progress >= 0 ? progress : "")
                 + "&platform=pc"
                 + "&csrf=" + SharedPreferencesUtil.getString(SharedPreferencesUtil.csrf, "");
-        NetWorkUtil.post(url, per, NetWorkUtil.webHeaders);
+        Response response = NetWorkUtil.post(url, per, NetWorkUtil.webHeaders);
+        if (response.body() == null) throw new IOException("空响应");
+        JSONObject result = new JSONObject(response.body().string());
+        return result.optInt("code", -1);
     }
 
     /**

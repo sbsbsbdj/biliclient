@@ -17,6 +17,7 @@ import com.RobinNotBad.BiliClient.activity.base.BaseActivity;
 import com.RobinNotBad.BiliClient.util.Logu;
 import com.RobinNotBad.BiliClient.util.MsgUtil;
 import com.RobinNotBad.BiliClient.util.NetWorkUtil;
+import com.RobinNotBad.BiliClient.util.OfflinePlaybackReporter;
 import com.RobinNotBad.BiliClient.util.SharedPreferencesUtil;
 import com.google.android.material.card.MaterialCardView;
 
@@ -62,6 +63,7 @@ public class SpecialLoginActivity extends BaseActivity {
                     SharedPreferencesUtil.putBoolean(SharedPreferencesUtil.setup, true);
 
                     NetWorkUtil.refreshHeaders();
+                    OfflinePlaybackReporter.scheduleSync();
 
                     Intent intent1 = new Intent();
                     intent1.setClass(SpecialLoginActivity.this, SplashActivity.class);

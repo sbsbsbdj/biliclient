@@ -145,6 +145,7 @@
     <string name="desc_dynamic_update_check_enable">启动应用时检查是否有新动态并显示在菜单中</string>
     <string name="desc_message_update_check_enable">启动应用时检查是否有新消息并显示在菜单中\n菜单中的未读消息数量只统计未读私信数和回复我的数、艾特我的数</string>
     <string name="desc_recent_up_display_enable">在动态页面显示最近更新的UP主列表</string>
+    <string name="desc_offline_playback_report">默认开启。仅记录内置播放器播放本地缓存时的观看会话，联网后上报到当前登录的 B 站账号，并更新播放进度。成功后删除除播放进度外的本地观看记录。切换到其他账号时不会上传旧账号的数据。年度总结是否采纳离线补报由 B 站服务器决定。</string>
     <string name="desc_private_msg_unread_badge_enable">在私信会话列表中为未读消息显示红色"未读"标记并置顶显示\n注意：开启后打开消息页面可能会加剧卡顿问题。</string>
     <string name="desc_private_msg_auto_read_enable">打开私信会话时自动将会话标记为已读</string>
     <string name="desc_follow_group_mode">以分组形式展示关注列表</string>

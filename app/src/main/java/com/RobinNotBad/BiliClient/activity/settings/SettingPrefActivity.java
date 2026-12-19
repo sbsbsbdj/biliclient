@@ -43,6 +43,9 @@ public class SettingPrefActivity extends RefreshListActivity {
                         getString(R.string.desc_private_msg_auto_read_enable), "true"));
                 add(new SettingSection("switch", "我的关注列表分组", SharedPreferencesUtil.FOLLOW_GROUP_MODE,
                         getString(R.string.desc_follow_group_mode), "false"));
+                add(new SettingSection("switch", "离线观看记录并补报",
+                        SharedPreferencesUtil.OFFLINE_PLAYBACK_REPORT_ENABLE,
+                        getString(R.string.desc_offline_playback_report), "true"));
                 add(new SettingSection("switch", "夜深了", SharedPreferencesUtil.NIGHT_REMINDER_ENABLE,
                         getString(R.string.desc_night_reminder), "true"));
 
