@@ -4,15 +4,14 @@ import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
+import android.net.ConnectivityManager;
+import android.net.NetworkInfo;
 import android.os.Bundle;
-import android.text.TextUtils;
 import android.util.Log;
-import android.util.Pair;
 import android.widget.TextView;
 
 import com.RobinNotBad.BiliClient.BiliTerminal;
 import com.RobinNotBad.BiliClient.R;
-import com.RobinNotBad.BiliClient.activity.base.InstanceActivity;
 import com.RobinNotBad.BiliClient.activity.settings.setup.SetupUIActivity;
 import com.RobinNotBad.BiliClient.activity.video.RecommendActivity;
 import com.RobinNotBad.BiliClient.activity.video.local.LocalListActivity;
@@ -20,6 +19,7 @@ import com.RobinNotBad.BiliClient.api.AppInfoApi;
 import com.RobinNotBad.BiliClient.api.CookieRefreshApi;
 import com.RobinNotBad.BiliClient.api.CookiesApi;
 import com.RobinNotBad.BiliClient.util.CenterThreadPool;
+import com.RobinNotBad.BiliClient.util.Logu;
 import com.RobinNotBad.BiliClient.util.MsgUtil;
 import com.RobinNotBad.BiliClient.util.NetWorkUtil;
 import com.RobinNotBad.BiliClient.util.SharedPreferencesUtil;
@@ -28,16 +28,23 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.IOException;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Timer;
 import java.util.TimerTask;
+import java.util.concurrent.TimeUnit;
+
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.Response;
 
 //启动页面
 //一切的一切的开始
 
 @SuppressLint("CustomSplashScreen")
 public class SplashActivity extends Activity {
+    private static final String STARTUP_PROBE_URL =
+            "https://api.bilibili.com/x/web-interface/nav";
+    private static final long STARTUP_PROBE_TIMEOUT_MS = 1000L;
 
     private TextView splashTextView;
     private int splashFrame;
@@ -69,87 +76,80 @@ public class SplashActivity extends Activity {
             }
         }, 100, 100);
 
+        if (!SharedPreferencesUtil.getBoolean(SharedPreferencesUtil.setup, false)) {
+            startActivity(new Intent(this, SetupUIActivity.class));
+            interruptSplash();
+            finish();
+            return;
+        }
+
         CenterThreadPool.run(() -> {
-
-            //FileUtil.clearCache(this);  //先清个缓存（为了防止占用过大）
-            //不需要了，我把大部分图片的硬盘缓存都关闭了，只有表情包保留，这样既可以缩减缓存占用又能在一定程度上减少流量消耗
-
-            if (SharedPreferencesUtil.getBoolean(SharedPreferencesUtil.setup, false)) {//判断是否设置完成
-                try {
-                    // 未登录时请求bilibili.com
-                    if (SharedPreferencesUtil.getLong("mid", 0) != 0) {
-                        checkCookieRefresh();
-                    }
-
-                    CookiesApi.checkCookies();
-
-                    String firstActivity = null;
-                    String sortConf = SharedPreferencesUtil.getString(SharedPreferencesUtil.MENU_SORT, "");
-                    if (!TextUtils.isEmpty(sortConf)) {
-                        String[] splitName = sortConf.split(";");
-                        for (String name : splitName) {
-                            if (!MenuActivity.btnNames.containsKey(name)) {
-                                for (Map.Entry<String, Pair<String, Class<? extends InstanceActivity>>> entry : MenuActivity.btnNames.entrySet()) {
-                                    firstActivity = entry.getKey();
-                                    break;
-                                }
-                            } else {
-                                firstActivity = name;
-                            }
-                            break;
-                        }
-                    } else {
-                        for (Map.Entry<String, Pair<String, Class<? extends InstanceActivity>>> entry : MenuActivity.btnNames.entrySet()) {
-                            firstActivity = entry.getKey();
-                            break;
-                        }
-                    }
-
-                    Class<? extends InstanceActivity> activityClass = Objects.requireNonNull(MenuActivity.btnNames.get(firstActivity)).second;
-
-                    Intent intent = new Intent();
-                    intent.setClass(SplashActivity.this, (activityClass != null ? activityClass : RecommendActivity.class));
-                    intent.putExtra("from", firstActivity);
-
-                    interruptSplash();
-
-                    splashTextView.postDelayed(() -> {
-                        startActivity(intent);
-                        CenterThreadPool.run(() -> AppInfoApi.check(SplashActivity.this));
-                        finish();
-                    }, 100);
-
-                } catch (IOException e) {
-                    runOnUiThread(() -> {
-                        MsgUtil.err(e);
-                        interruptSplash();
-                        splashTextView.setText("网络错误");
-                        if (SharedPreferencesUtil.getBoolean("setup", false)) {
-                            splashTextView.postDelayed(() -> {
-                                Intent intent = new Intent();
-                                intent.setClass(SplashActivity.this, LocalListActivity.class);
-                                startActivity(intent);
-                                finish();
-                            }, 300);
-                        }
-                    });
-                } catch (JSONException e) {
-                    runOnUiThread(() -> MsgUtil.err(e));
-                    Intent intent = new Intent();
-                    intent.setClass(SplashActivity.this, LocalListActivity.class);
-                    startActivity(intent);
-                    interruptSplash();
-                    finish();
-                }
-            } else {
-                Intent intent = new Intent();
-                intent.setClass(SplashActivity.this, SetupUIActivity.class);   //没登录，去初次设置
-                startActivity(intent);
-                interruptSplash();
-                finish();
-            }
-
+            boolean online = canUseBiliClient();
+            runOnUiThread(() -> startMainPage(online));
         });
+    }
+
+    private void startMainPage(boolean online) {
+        if (isFinishing()) return;
+        Intent intent;
+        if (online) {
+            intent = new Intent(this, RecommendActivity.class);
+            intent.putExtra("fallback_to_cache", true);
+            CenterThreadPool.run(this::runBackgroundStartupTasks);
+            CenterThreadPool.run(() -> AppInfoApi.check(SplashActivity.this));
+        } else {
+            intent = new Intent(this, LocalListActivity.class);
+        }
+        interruptSplash();
+        startActivity(intent);
+        finish();
+    }
+
+    private boolean canUseBiliClient() {
+        if (!isNetworkConnected()) return false;
+        OkHttpClient.Builder builder = NetWorkUtil.setOkHttpSsl(
+                new OkHttpClient.Builder());
+        OkHttpClient client = builder
+                .dns(new NetWorkUtil.Inet4Selector())
+                .followRedirects(false)
+                .connectTimeout(STARTUP_PROBE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                .readTimeout(STARTUP_PROBE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                .writeTimeout(STARTUP_PROBE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                .callTimeout(STARTUP_PROBE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                .retryOnConnectionFailure(false)
+                .build();
+        Request request = new Request.Builder()
+                .url(STARTUP_PROBE_URL)
+                .get()
+                .build();
+        try (Response response = client.newCall(request).execute()) {
+            return response.code() < 500;
+        } catch (IOException | RuntimeException ignored) {
+            return false;
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private boolean isNetworkConnected() {
+        ConnectivityManager manager =
+                (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+        if (manager == null) return false;
+        NetworkInfo info = manager.getActiveNetworkInfo();
+        return info != null && info.isConnected();
+    }
+
+    private void runBackgroundStartupTasks() {
+        try {
+            if (SharedPreferencesUtil.getLong("mid", 0) != 0)
+                checkCookieRefresh();
+        } catch (Exception e) {
+            Logu.w("启动", "登录信息检查失败，不影响本次启动：" + e);
+        }
+        try {
+            CookiesApi.checkCookies();
+        } catch (Exception e) {
+            Logu.w("启动", "Cookie 检查失败，不影响本次启动：" + e);
+        }
     }
 
     private void checkCookieRefresh() throws IOException {
