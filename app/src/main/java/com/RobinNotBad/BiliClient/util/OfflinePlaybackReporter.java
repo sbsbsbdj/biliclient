@@ -96,8 +96,7 @@ public final class OfflinePlaybackReporter {
                 return;
             try {
                 if (!event.historyReported) {
-                    int historyCode = HistoryApi.reportHistory(
-                            event.aid, event.cid, event.positionSec);
+                    int historyCode = HistoryApi.reportHistory(event);
                     if (historyCode != 0) {
                         LocalPlaybackStore.markEventFailure(
                                 event.eventId, "history code=" + historyCode);

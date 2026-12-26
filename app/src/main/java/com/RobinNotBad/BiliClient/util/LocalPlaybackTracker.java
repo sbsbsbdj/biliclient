@@ -7,6 +7,8 @@ import com.RobinNotBad.BiliClient.model.LocalEpisode;
 import com.RobinNotBad.BiliClient.model.LocalPlaybackEvent;
 import com.RobinNotBad.BiliClient.model.LocalPlaybackProgress;
 
+import java.util.UUID;
+
 public class LocalPlaybackTracker {
     private final String progressKey;
     private final String cacheKey;
@@ -116,7 +118,7 @@ public class LocalPlaybackTracker {
         sessionActive = true;
         sessionStartTs = System.currentTimeMillis() / 1000L;
         sessionEventId = Integer.toHexString(progressKey.hashCode())
-                + ":" + System.currentTimeMillis();
+                + ":" + UUID.randomUUID();
         sessionWatchedMs = 0;
         sessionMaxPositionMs = 0;
         lastTickElapsed = -1;

@@ -1,6 +1,7 @@
 package com.RobinNotBad.BiliClient.api;
 
 import com.RobinNotBad.BiliClient.model.ApiResult;
+import com.RobinNotBad.BiliClient.model.LocalPlaybackEvent;
 import com.RobinNotBad.BiliClient.model.VideoCard;
 import com.RobinNotBad.BiliClient.util.NetWorkUtil;
 import com.RobinNotBad.BiliClient.util.SharedPreferencesUtil;
@@ -26,12 +27,44 @@ public class HistoryApi {
      */
     public static int reportHistory(long aid, long cid, long progress)
             throws IOException, JSONException {
+        NetWorkUtil.FormData data = new NetWorkUtil.FormData()
+                .put("aid", aid)
+                .put("cid", cid)
+                .put("progress", progress < 0 ? -1 : progress)
+                .put("type", 3)
+                .put("platform", "pc")
+                .put("csrf", SharedPreferencesUtil.getString(
+                        SharedPreferencesUtil.csrf, ""));
+        return postHistory(data);
+    }
+
+    /**
+     * 上报一次完整的本地观看会话。
+     * 播放完成后必须传 progress=-1，否则到达视频末尾的记录会被服务端归零。
+     */
+    public static int reportHistory(LocalPlaybackEvent event)
+            throws IOException, JSONException {
+        NetWorkUtil.FormData data = new NetWorkUtil.FormData()
+                .put("aid", event.aid)
+                .put("cid", event.cid)
+                .put("progress", event.completed ? -1 : event.positionSec)
+                .put("type", 3)
+                .put("duration", event.videoDurationSec)
+                .put("start_ts", event.startTs)
+                .put("device_ts", System.currentTimeMillis() / 1000L)
+                .put("source", "player-old")
+                .put("scene", "front")
+                .put("platform", "pc")
+                .put("csrf", SharedPreferencesUtil.getString(
+                        SharedPreferencesUtil.csrf, ""));
+        return postHistory(data);
+    }
+
+    private static int postHistory(NetWorkUtil.FormData data)
+            throws IOException, JSONException {
         String url = "https://api.bilibili.com/x/v2/history/report";
-        String per = "aid=" + aid + "&cid=" + cid
-                + "&progress=" + (progress >= 0 ? progress : "")
-                + "&platform=pc"
-                + "&csrf=" + SharedPreferencesUtil.getString(SharedPreferencesUtil.csrf, "");
-        Response response = NetWorkUtil.post(url, per, NetWorkUtil.webHeaders);
+        Response response = NetWorkUtil.post(
+                url, data.toString(), NetWorkUtil.webHeaders);
         if (response.body() == null) throw new IOException("空响应");
         JSONObject result = new JSONObject(response.body().string());
         return result.optInt("code", -1);
