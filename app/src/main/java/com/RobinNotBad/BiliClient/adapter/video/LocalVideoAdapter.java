@@ -4,9 +4,13 @@ import android.annotation.SuppressLint;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
 import android.view.LayoutInflater;
+import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -50,6 +54,7 @@ public class LocalVideoAdapter extends RecyclerView.Adapter<LocalVideoAdapter.Ho
     private static final int TYPE_VIDEO = 4;
     private static final int TYPE_CREATE_SUB = 5;
     private static final long HOLD_TO_DRAG_MS = 320L;
+    private static final long MENU_AFTER_HAPTIC_MS = 180L;
 
     private final Context context;
     private final boolean categoryDetail;
@@ -494,7 +499,7 @@ public class LocalVideoAdapter extends RecyclerView.Adapter<LocalVideoAdapter.Ho
     }
 
     public interface OnDragStartListener {
-        void onDragStart(RecyclerView.ViewHolder holder, boolean startedByMove);
+        void onDragStart(RecyclerView.ViewHolder holder);
     }
 
     public interface OnCreateSubcategoryListener {
@@ -538,24 +543,53 @@ public class LocalVideoAdapter extends RecyclerView.Adapter<LocalVideoAdapter.Ho
         private boolean pressed;
         private boolean armed;
         private boolean dragging;
+        private boolean menuShown;
 
         private final Runnable armRunnable;
+        private final Runnable menuRunnable;
 
         DragTouchListener(Holder holder) {
             this.holder = holder;
+            menuRunnable = () -> {
+                if (!pressed || !armed || dragging || menuShown) return;
+                menuShown = true;
+                cancel();
+                holder.itemView.cancelLongPress();
+                holder.itemView.setPressed(false);
+                notifyLongPress();
+            };
             armRunnable = () -> {
                 if (!pressed || dragging) return;
                 armed = true;
+                vibrateLongPress();
                 ViewParent parent = holder.itemView.getParent();
                 if (parent != null)
                     parent.requestDisallowInterceptTouchEvent(true);
+                dragHandler.removeCallbacks(menuRunnable);
+                dragHandler.postDelayed(menuRunnable, MENU_AFTER_HAPTIC_MS);
             };
+        }
+
+        private void vibrateLongPress() {
+            if (holder.itemView.performHapticFeedback(
+                    HapticFeedbackConstants.LONG_PRESS))
+                return;
+            Vibrator vibrator = (Vibrator) context.getSystemService(
+                    Context.VIBRATOR_SERVICE);
+            if (vibrator == null || !vibrator.hasVibrator()) return;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                vibrator.vibrate(VibrationEffect.createOneShot(
+                        35, VibrationEffect.DEFAULT_AMPLITUDE));
+            } else {
+                vibrator.vibrate(35);
+            }
         }
 
         void cancel() {
             pressed = false;
             armed = false;
             dragHandler.removeCallbacks(armRunnable);
+            dragHandler.removeCallbacks(menuRunnable);
             ViewParent parent = holder.itemView.getParent();
             if (parent != null)
                 parent.requestDisallowInterceptTouchEvent(false);
@@ -571,7 +605,7 @@ public class LocalVideoAdapter extends RecyclerView.Adapter<LocalVideoAdapter.Ho
             dragging = true;
             holder.itemView.cancelLongPress();
             if (dragStartListener != null)
-                dragStartListener.onDragStart(holder, true);
+                dragStartListener.onDragStart(holder);
         }
 
         private void notifyLongPress() {
@@ -595,12 +629,17 @@ public class LocalVideoAdapter extends RecyclerView.Adapter<LocalVideoAdapter.Ho
                 case MotionEvent.ACTION_DOWN:
                     cancel();
                     dragging = false;
+                    menuShown = false;
                     downX = event.getX();
                     downY = event.getY();
                     pressed = true;
                     dragHandler.postDelayed(armRunnable, HOLD_TO_DRAG_MS);
                     break;
                 case MotionEvent.ACTION_MOVE:
+                    if (menuShown) {
+                        handled = true;
+                        break;
+                    }
                     if (!pressed || dragging) break;
                     float dx = event.getX() - downX;
                     float dy = event.getY() - downY;
@@ -616,19 +655,25 @@ public class LocalVideoAdapter extends RecyclerView.Adapter<LocalVideoAdapter.Ho
                     }
                     break;
                 case MotionEvent.ACTION_UP:
-                    boolean longPress = pressed && armed && !dragging;
+                    boolean alreadyShown = menuShown;
+                    boolean longPress = pressed && armed
+                            && !dragging && !menuShown;
                     cancel();
                     dragging = false;
+                    menuShown = false;
                     if (longPress) {
                         view.cancelLongPress();
                         view.setPressed(false);
                         notifyLongPress();
+                        handled = true;
+                    } else if (alreadyShown) {
                         handled = true;
                     }
                     break;
                 case MotionEvent.ACTION_CANCEL:
                     cancel();
                     dragging = false;
+                    menuShown = false;
                     break;
                 default:
                     break;

@@ -40,8 +40,6 @@ import java.util.List;
 import java.util.Map;
 
 public class LocalListActivity extends InstanceActivity {
-    private static final long DOUBLE_LONG_PRESS_TIMEOUT = 4000;
-
     private SwipeRefreshLayout swipeRefreshLayout;
     private RecyclerView recyclerView;
     private LocalVideoAdapter adapter;
@@ -53,10 +51,6 @@ public class LocalListActivity extends InstanceActivity {
     private final ArrayList<CacheCategory> categories = new ArrayList<>();
     private final ArrayList<LocalVideo> visibleVideos = new ArrayList<>();
     private boolean started;
-    private String pendingVideoKey;
-    private long pendingVideoTimestamp;
-    private long pendingCategoryId = -1;
-    private long pendingCategoryTimestamp;
 
     @SuppressLint("MissingInflatedId")
     @Override
@@ -270,9 +264,9 @@ public class LocalListActivity extends InstanceActivity {
                     this::showCreateSubcategoryDialog);
             adapter.setOnCategoryClickListener(this::openCategory);
             adapter.setOnCategoryLongClickListener(
-                    this::handleCategoryLongPressRelease);
+                    this::showCategoryActions);
             adapter.setOnVideoLongClickListener(
-                    this::handleVideoLongPressRelease);
+                    this::showVideoActions);
             adapter.setOnDownloadClickListener(view ->
                     startActivity(new Intent(this, DownloadListActivity.class)));
             recyclerView.setLayoutManager(getLayoutManager());
@@ -296,10 +290,7 @@ public class LocalListActivity extends InstanceActivity {
                     });
             itemTouchHelper = new ItemTouchHelper(dragCallback);
             itemTouchHelper.attachToRecyclerView(recyclerView);
-            adapter.setOnDragStartListener((holder, startedByMove) -> {
-                dragCallback.setStartedByMove(startedByMove);
-                itemTouchHelper.startDrag(holder);
-            });
+            adapter.setOnDragStartListener(itemTouchHelper::startDrag);
         }
         adapter.submitData(new ArrayList<>(categories),
                 new ArrayList<>(visibleVideos), loadedOrder);
@@ -372,6 +363,22 @@ public class LocalListActivity extends InstanceActivity {
                 }).show();
     }
 
+    private void showVideoActions(LocalVideo video) {
+        String[] actions = categoryId == CacheCategoryStore.UNCLASSIFIED
+                ? new String[]{"删除视频"}
+                : new String[]{"移出分类", "删除视频"};
+        new AlertDialog.Builder(this)
+                .setTitle(video.title)
+                .setItems(actions, (dialog, which) -> {
+                    if (categoryId == CacheCategoryStore.UNCLASSIFIED
+                            || which == 1) {
+                        deleteVideo(video);
+                    } else {
+                        removeVideoFromCategory(video);
+                    }
+                }).show();
+    }
+
     private void moveCategoryToTopLevel(CacheCategory category) {
         CenterThreadPool.run(() -> {
             int result;
@@ -397,51 +404,6 @@ public class LocalListActivity extends InstanceActivity {
                 loadData();
             });
         });
-    }
-
-    private void handleVideoLongPressRelease(LocalVideo video) {
-        long now = System.currentTimeMillis();
-        if (video.cacheKey.equals(pendingVideoKey)
-                && now - pendingVideoTimestamp <= DOUBLE_LONG_PRESS_TIMEOUT) {
-            pendingVideoKey = null;
-            pendingVideoTimestamp = 0;
-            pendingCategoryId = -1;
-            if (categoryId == CacheCategoryStore.UNCLASSIFIED)
-                deleteVideo(video);
-            else
-                removeVideoFromCategory(video);
-            return;
-        }
-
-        pendingVideoKey = video.cacheKey;
-        pendingVideoTimestamp = now;
-        pendingCategoryId = -1;
-        MsgUtil.showMsg(categoryId == CacheCategoryStore.UNCLASSIFIED
-                ? "再次长按删除；拖动可排序" : "再次长按移出；拖动可排序");
-    }
-
-    private void handleCategoryLongPressRelease(CacheCategory category) {
-        long now = System.currentTimeMillis();
-        if (category.id == pendingCategoryId
-                && now - pendingCategoryTimestamp
-                <= DOUBLE_LONG_PRESS_TIMEOUT) {
-            pendingCategoryId = -1;
-            pendingCategoryTimestamp = 0;
-            pendingVideoKey = null;
-            showCategoryActions(category);
-            return;
-        }
-        pendingCategoryId = category.id;
-        pendingCategoryTimestamp = now;
-        pendingVideoKey = null;
-        MsgUtil.showMsg("再次长按管理分类；拖动可排序");
-    }
-
-    private void clearPendingLongPress() {
-        pendingVideoKey = null;
-        pendingVideoTimestamp = 0;
-        pendingCategoryId = -1;
-        pendingCategoryTimestamp = 0;
     }
 
     private void persistCurrentOrder() {
@@ -661,13 +623,10 @@ public class LocalListActivity extends InstanceActivity {
         private static final float NEST_ZONE_MAX = 0.76f;
         private View draggingView;
         private CacheCategory draggingCategory;
-        private LocalVideo draggingVideo;
         private CacheCategory nestTarget;
         private CacheCategory reorderTarget;
         private boolean reorderAfter;
         private boolean moved;
-        private boolean startedByMove;
-        private boolean dragStartedByMove;
         private float touchX;
         private float touchY;
         private boolean hasTouch;
@@ -755,10 +714,6 @@ public class LocalListActivity extends InstanceActivity {
             setHoverTargets(null, null, false);
         }
 
-        void setStartedByMove(boolean startedByMove) {
-            this.startedByMove = startedByMove;
-        }
-
         @Override
         public int getMovementFlags(@NonNull RecyclerView recyclerView,
                                     @NonNull RecyclerView.ViewHolder viewHolder) {
@@ -817,7 +772,6 @@ public class LocalListActivity extends InstanceActivity {
             adapter.moveRow(from, to);
             if (!moved) {
                 moved = true;
-                clearPendingLongPress();
             }
             return true;
         }
@@ -846,11 +800,8 @@ public class LocalListActivity extends InstanceActivity {
                 int position = holder.getAdapterPosition();
                 resetHoverTargets();
                 draggingCategory = adapter.getCategoryAt(position);
-                draggingVideo = adapter.getVideoAt(position);
                 draggingView = holder.itemView;
                 moved = false;
-                dragStartedByMove = startedByMove;
-                startedByMove = false;
                 if (recyclerView != null) recyclerView.invalidate();
             }
             super.onSelectedChanged(holder, actionState);
@@ -861,41 +812,28 @@ public class LocalListActivity extends InstanceActivity {
                               @NonNull RecyclerView.ViewHolder viewHolder) {
             super.clearView(recyclerView, viewHolder);
             CacheCategory category = draggingCategory;
-            LocalVideo video = draggingVideo;
             CacheCategory target = nestTarget;
             CacheCategory reorder = reorderTarget;
             boolean after = reorderAfter;
             boolean wasMoved = moved;
-            boolean startedDragByMove = dragStartedByMove;
-            dragStartedByMove = false;
             resetHoverTargets();
             if (draggingView != null) draggingView.setAlpha(1f);
             draggingView = null;
             draggingCategory = null;
-            draggingVideo = null;
             moved = false;
             hasTouch = false;
             if (recyclerView != null) recyclerView.invalidate();
             if (category != null && target != null
                     && target.id != category.id) {
-                clearPendingLongPress();
                 nestCategory(category, target);
             } else if (category != null && reorder != null
                     && reorder.id != category.id) {
                 boolean reordered = adapter != null
                         && adapter.moveCategoryNextTo(category.id,
                         reorder.id, after);
-                clearPendingLongPress();
                 if (reordered || wasMoved) persistCurrentOrder();
             } else if (wasMoved) {
-                clearPendingLongPress();
                 persistCurrentOrder();
-            } else if (startedDragByMove) {
-                clearPendingLongPress();
-            } else if (category != null) {
-                handleCategoryLongPressRelease(category);
-            } else if (video != null) {
-                handleVideoLongPressRelease(video);
             }
         }
 
