@@ -25,6 +25,7 @@ public class UserArticleFragment extends RefreshListFragment {
     private long mid;
     private ArrayList<ArticleCard> articleList;
     private ArticleCardAdapter adapter;
+    private boolean loaded;
 
     public UserArticleFragment() {
     }
@@ -51,7 +52,22 @@ public class UserArticleFragment extends RefreshListFragment {
 
         articleList = new ArrayList<>();
         setOnLoadMoreListener(this::continueLoading);
+        if (getUserVisibleHint()) {
+            loaded = true;
+            loadFirstPage();
+        }
+    }
 
+    @Override
+    public void setUserVisibleHint(boolean isVisibleToUser) {
+        super.setUserVisibleHint(isVisibleToUser);
+        if (isVisibleToUser && getView() != null && !loaded) {
+            loaded = true;
+            loadFirstPage();
+        }
+    }
+
+    private void loadFirstPage() {
         CenterThreadPool.run(() -> {
             try {
                 bottom = (UserInfoApi.getUserArticles(mid, page, articleList) == 1);

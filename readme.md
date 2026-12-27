@@ -11,7 +11,7 @@
 - 上游仓库：[RobinNotBad/BiliClient](https://gitee.com/RobinNotBad/BiliClient)
 - 许可证：GNU General Public License v3.0
 - 最低系统：Android 4.0（API 14）
-- 当前版本：`v2.9.7-repair.14`
+- 当前版本：`v2.9.7-repair.15`
 - 当前基线：上游 `develop` 分支，提交 `f2b1aca5b179b57b426503773722f75637b6c785`
 
 ## 项目来源与声明

@@ -25,6 +25,7 @@ public class UserVideoFragment extends RefreshListFragment {
     private long mid;
     private ArrayList<VideoCard> videoList;
     private UserVideoAdapter adapter;
+    private boolean loaded;
 
     public UserVideoFragment() {
 
@@ -52,7 +53,22 @@ public class UserVideoFragment extends RefreshListFragment {
 
         videoList = new ArrayList<>();
         setOnLoadMoreListener(this::continueLoading);
+        if (getUserVisibleHint()) {
+            loaded = true;
+            loadFirstPage();
+        }
+    }
 
+    @Override
+    public void setUserVisibleHint(boolean isVisibleToUser) {
+        super.setUserVisibleHint(isVisibleToUser);
+        if (isVisibleToUser && getView() != null && !loaded) {
+            loaded = true;
+            loadFirstPage();
+        }
+    }
+
+    private void loadFirstPage() {
         CenterThreadPool.run(() -> {
             try {
                 bottom = (UserInfoApi.getUserVideos(mid, page, "", videoList) == 1);

@@ -124,16 +124,27 @@ public class NetWorkUtil {
     }
 
     public static JSONObject getJson(String url) throws IOException, JSONException {
-        try (ResponseBody body = get(url).body()) {
-            if (body != null) return new JSONObject(body.string());
-            else throw new JSONException("在访问" + url + "时返回数据为空");
+        try (Response response = get(url)) {
+            return readJson(response, url);
         }
     }
 
     public static JSONObject getJson(String url, ArrayList<String> headers) throws IOException, JSONException {
-        try (ResponseBody body = get(url, headers).body()) {
-            if (body != null) return new JSONObject(body.string());
-            else throw new JSONException("在访问" + url + "时返回数据为空");
+        try (Response response = get(url, headers)) {
+            return readJson(response, url);
+        }
+    }
+
+    private static JSONObject readJson(Response response, String url)
+            throws IOException, JSONException {
+        try (ResponseBody body = response.body()) {
+            if (body == null)
+                throw new JSONException("在访问" + url + "时返回数据为空");
+            String text = body.string();
+            if (text.trim().startsWith("<"))
+                throw new IOException("HTTP " + response.code()
+                        + " 返回了网页验证，请稍后重试");
+            return new JSONObject(text);
         }
     }
 

@@ -316,7 +316,34 @@ public class DynamicApi {
                     + "&features=itemOpusStyle,listOnlyfans,opusBigCover,onlyfansVote,forwardListHidden,decorationCard,commentsNewVersion,onlyfansAssetsV2,ugcDelete,onlyfansQaCard,avatarAutoTheme,sunflowerStyle,eva3CardOpus,eva3CardVideo,eva3CardComment";
         }
 
-        JSONObject all = NetWorkUtil.getJson(ConfInfoApi.signWBI(DmImgParamUtil.getDmImgParamsUrl(url)));
+        JSONObject all = null;
+        for (int attempt = 0; attempt < 2; attempt++) {
+            try {
+                JSONObject signed = NetWorkUtil.getJson(
+                        ConfInfoApi.signWBI(
+                                DmImgParamUtil.getDmImgParamsUrl(url)));
+                if (signed.optInt("code", -1) == 0
+                        && signed.has("data")
+                        && !signed.isNull("data")) {
+                    all = signed;
+                    break;
+                }
+            } catch (Exception ignored) {
+            }
+            if (attempt == 0) {
+                SharedPreferencesUtil.putInt("last_wbi", 0);
+                SharedPreferencesUtil.putString("wbi_mixin_key", "");
+                try {
+                    Thread.sleep(250);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+        }
+        if (all == null) {
+            all = NetWorkUtil.getJson(url);
+        }
         if (all.getInt("code") != 0) throw new JSONException(all.getString("message"));
 
 

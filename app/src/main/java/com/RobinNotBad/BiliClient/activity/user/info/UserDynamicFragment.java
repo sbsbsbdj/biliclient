@@ -75,13 +75,24 @@ public class UserDynamicFragment extends RefreshListFragment {
                     bottom = (offset == -1);
                     Log.e("debug", "获取到用户动态");
                 } catch (Exception e) {
-                    loadFail(e);
+                    // 用户资料已经加载完成时，动态失败不能把整个主页变成错误页。
+                    bottom = true;
+                    MsgUtil.showMsg("动态暂时无法加载，请稍后重试");
                 }
 
                 if (isAdded()) {
                     adapter = new UserDynamicAdapter(requireContext(), dynamicList, userInfo);
                     setAdapter(adapter);
                     setRefreshing(false);
+                    CenterThreadPool.run(() -> {
+                        if (UserInfoApi.fillUserSpaceExtras(userInfo)
+                                && isAdded() && adapter != null) {
+                            runOnUiThread(() -> {
+                                if (adapter != null)
+                                    adapter.notifyItemChanged(0);
+                            });
+                        }
+                    });
                 }
             } catch (Exception e) {
                 loadFail(e);
