@@ -4,9 +4,13 @@ import android.annotation.SuppressLint;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.LayoutInflater;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewConfiguration;
 import android.widget.ImageView;
 import android.widget.TextView;
 
@@ -30,10 +34,12 @@ import com.bumptech.glide.Glide;
 import com.bumptech.glide.load.engine.DiskCacheStrategy;
 import com.bumptech.glide.load.resource.bitmap.RoundedCorners;
 import com.bumptech.glide.request.RequestOptions;
+import com.google.android.material.card.MaterialCardView;
 
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Locale;
-import java.util.Objects;
 
 public class LocalVideoAdapter extends RecyclerView.Adapter<LocalVideoAdapter.Holder> {
     private static final int TYPE_CREATE = 0;
@@ -42,9 +48,12 @@ public class LocalVideoAdapter extends RecyclerView.Adapter<LocalVideoAdapter.Ho
     private static final int TYPE_SECTION = 3;
     private static final int TYPE_VIDEO = 4;
     private static final int TYPE_CREATE_SUB = 5;
+    private static final long DRAG_START_DELAY_MS = 320L;
 
     private final Context context;
     private final boolean categoryDetail;
+    private final Handler dragHandler = new Handler(Looper.getMainLooper());
+    private final int dragTouchSlop;
     private ArrayList<Row> rows = new ArrayList<>();
     private OnPrimaryActionListener primaryActionListener;
     private OnCategoryActionListener categoryClickListener;
@@ -54,16 +63,19 @@ public class LocalVideoAdapter extends RecyclerView.Adapter<LocalVideoAdapter.Ho
     private OnDragStartListener dragStartListener;
     private OnCreateSubcategoryListener createSubcategoryListener;
     private long nestTargetId = -1;
+    private RecyclerView recyclerView;
 
     public LocalVideoAdapter(Context context, boolean categoryDetail) {
         this.context = context;
         this.categoryDetail = categoryDetail;
+        dragTouchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
         setHasStableIds(true);
     }
 
     public void submitData(ArrayList<CacheCategory> categories,
-                           ArrayList<LocalVideo> videos) {
-        ArrayList<Row> newRows = buildRows(categories, videos);
+                           ArrayList<LocalVideo> videos,
+                           ArrayList<String> itemOrder) {
+        ArrayList<Row> newRows = buildRows(categories, videos, itemOrder);
         ArrayList<Row> oldRows = rows;
         DiffUtil.DiffResult diff = DiffUtil.calculateDiff(new DiffUtil.Callback() {
             @Override
@@ -123,23 +135,43 @@ public class LocalVideoAdapter extends RecyclerView.Adapter<LocalVideoAdapter.Ho
     public void setNestTarget(long categoryId) {
         long old = nestTargetId;
         nestTargetId = categoryId;
-        notifyCategoryChanged(old);
-        notifyCategoryChanged(categoryId);
+        applyNestVisual(old, false);
+        applyNestVisual(categoryId, true);
     }
 
-    private void notifyCategoryChanged(long categoryId) {
+    private void applyNestVisual(long categoryId, boolean nest) {
         if (categoryId <= 0) return;
         for (int i = 0; i < rows.size(); i++) {
             Row row = rows.get(i);
             if (row.type == TYPE_CATEGORY && row.category.id == categoryId) {
-                notifyItemChanged(i);
+                if (recyclerView != null) {
+                    RecyclerView.ViewHolder holder =
+                            recyclerView.findViewHolderForAdapterPosition(i);
+                    if (holder instanceof Holder)
+                        bindNestVisual((Holder) holder, row.category, nest);
+                }
                 return;
             }
         }
     }
 
+    private void bindNestVisual(Holder item, CacheCategory category,
+                                boolean nest) {
+        item.title.setText(nest
+                ? "松手放入：" + category.name : category.name);
+        item.itemView.setScaleX(nest ? 1.06f : 1f);
+        item.itemView.setScaleY(nest ? 1.06f : 1f);
+        item.itemView.setAlpha(1f);
+        if (item.itemView instanceof MaterialCardView) {
+            MaterialCardView card = (MaterialCardView) item.itemView;
+            card.setStrokeWidth(nest ? ToolsUtil.dp2px(1) : 0);
+            if (nest) card.setStrokeColor(0xFFEBE0E2);
+        }
+    }
+
     private ArrayList<Row> buildRows(ArrayList<CacheCategory> categories,
-                                     ArrayList<LocalVideo> videos) {
+                                     ArrayList<LocalVideo> videos,
+                                     ArrayList<String> itemOrder) {
         ArrayList<Row> result = new ArrayList<>();
         result.add(Row.special(TYPE_CREATE, categoryDetail
                 ? "create:add-video" : "create:category"));
@@ -152,13 +184,65 @@ public class LocalVideoAdapter extends RecyclerView.Adapter<LocalVideoAdapter.Ho
         } else {
             result.add(Row.special(TYPE_CREATE_SUB,
                     "create:subcategory"));
-            for (CacheCategory category : categories)
-                result.add(Row.category(category));
-            result.add(Row.section("section:category-videos", videos.size(),
-                    "分类内视频（" + videos.size() + "）"));
+            if (itemOrder != null && !itemOrder.isEmpty()) {
+                HashMap<String, CacheCategory> categoryByKey = new HashMap<>();
+                HashMap<String, LocalVideo> videoByKey = new HashMap<>();
+                for (CacheCategory category : categories)
+                    categoryByKey.put("category:" + category.id, category);
+                for (LocalVideo video : videos)
+                    videoByKey.put("video:" + video.cacheKey, video);
+                HashSet<String> added = new HashSet<>();
+                for (String key : itemOrder) {
+                    if (key == null || !added.add(key)) continue;
+                    CacheCategory category = categoryByKey.get(key);
+                    if (category != null) {
+                        result.add(Row.category(category));
+                        continue;
+                    }
+                    LocalVideo video = videoByKey.get(key);
+                    if (video != null) result.add(Row.video(video));
+                }
+                for (CacheCategory category : categories) {
+                    String key = "category:" + category.id;
+                    if (!added.contains(key)) {
+                        result.add(Row.category(category));
+                        added.add(key);
+                    }
+                }
+                for (LocalVideo video : videos) {
+                    String key = "video:" + video.cacheKey;
+                    if (!added.contains(key)) {
+                        result.add(Row.video(video));
+                        added.add(key);
+                    }
+                }
+            } else {
+                for (CacheCategory category : categories)
+                    result.add(Row.category(category));
+                for (LocalVideo video : videos)
+                    result.add(Row.video(video));
+            }
+            return result;
         }
         for (LocalVideo video : videos) result.add(Row.video(video));
         return result;
+    }
+
+    @Override
+    public void onAttachedToRecyclerView(@NonNull RecyclerView recyclerView) {
+        this.recyclerView = recyclerView;
+    }
+
+    @Override
+    public void onDetachedFromRecyclerView(@NonNull RecyclerView recyclerView) {
+        dragHandler.removeCallbacksAndMessages(null);
+        this.recyclerView = null;
+    }
+
+    @Override
+    public void onViewRecycled(@NonNull Holder holder) {
+        if (holder.dragTouchListener instanceof DragTouchListener)
+            ((DragTouchListener) holder.dragTouchListener).cancel();
     }
 
     @Override
@@ -181,19 +265,26 @@ public class LocalVideoAdapter extends RecyclerView.Adapter<LocalVideoAdapter.Ho
         else if (viewType == TYPE_CATEGORY) layout = R.layout.cell_cache_category;
         else if (viewType == TYPE_SECTION) layout = R.layout.cell_cache_section_header;
         else layout = R.layout.cell_video_local;
-        return new Holder(LayoutInflater.from(context).inflate(layout, parent, false), viewType);
+        Holder holder = new Holder(
+                LayoutInflater.from(context).inflate(layout, parent, false),
+                viewType);
+        if (viewType == TYPE_CATEGORY || viewType == TYPE_VIDEO)
+            holder.dragTouchListener = new DragTouchListener(holder);
+        return holder;
     }
 
     @Override
     public void onBindViewHolder(@NonNull Holder item, int position) {
         Row row = rows.get(position);
         if (row.type == TYPE_CREATE) {
+            item.itemView.setOnTouchListener(null);
             item.title.setText(categoryDetail ? "+ 添加视频" : "+ 创建分类");
             item.itemView.setOnClickListener(view -> {
                 if (primaryActionListener != null) primaryActionListener.onPrimaryAction();
             });
             item.itemView.setOnLongClickListener(null);
         } else if (row.type == TYPE_CREATE_SUB) {
+            item.itemView.setOnTouchListener(null);
             item.title.setText("+ 新建子分类");
             item.itemView.setOnClickListener(view -> {
                 if (createSubcategoryListener != null)
@@ -201,15 +292,13 @@ public class LocalVideoAdapter extends RecyclerView.Adapter<LocalVideoAdapter.Ho
             });
             item.itemView.setOnLongClickListener(null);
         } else if (row.type == TYPE_DOWNLOAD) {
+            item.itemView.setOnTouchListener(null);
             item.title.setText("下载任务");
             item.itemView.setOnClickListener(downloadClickListener);
             item.itemView.setOnLongClickListener(null);
         } else if (row.type == TYPE_CATEGORY) {
             CacheCategory category = row.category;
-            boolean nestTarget = category.id == nestTargetId;
-            item.title.setText(nestTarget
-                    ? "松手放入：" + category.name : category.name);
-            item.itemView.setAlpha(nestTarget ? 0.7f : 1f);
+            bindNestVisual(item, category, category.id == nestTargetId);
             item.extra.setText(String.valueOf(category.videoCount));
             if (category.cover == null || category.cover.isEmpty())
                 item.cover.setImageResource(R.mipmap.placeholder);
@@ -225,7 +314,12 @@ public class LocalVideoAdapter extends RecyclerView.Adapter<LocalVideoAdapter.Ho
                 if (categoryClickListener != null)
                     categoryClickListener.onCategoryAction(category);
             });
+            item.itemView.setOnTouchListener(item.dragTouchListener);
             item.itemView.setOnLongClickListener(view -> {
+                if (item.dragTouchListener instanceof DragTouchListener) {
+                    ((DragTouchListener) item.dragTouchListener).startNow();
+                    return true;
+                }
                 if (dragStartListener != null) {
                     dragStartListener.onDragStart(item);
                     return true;
@@ -235,6 +329,7 @@ public class LocalVideoAdapter extends RecyclerView.Adapter<LocalVideoAdapter.Ho
                 return true;
             });
         } else if (row.type == TYPE_SECTION) {
+            item.itemView.setOnTouchListener(null);
             item.title.setText(row.sectionLabel);
             item.itemView.setOnClickListener(null);
             item.itemView.setOnLongClickListener(null);
@@ -242,7 +337,12 @@ public class LocalVideoAdapter extends RecyclerView.Adapter<LocalVideoAdapter.Ho
             LocalVideo video = row.video;
             showVideo(item, video);
             item.itemView.setOnClickListener(view -> playVideo(video));
+            item.itemView.setOnTouchListener(item.dragTouchListener);
             item.itemView.setOnLongClickListener(view -> {
+                if (item.dragTouchListener instanceof DragTouchListener) {
+                    ((DragTouchListener) item.dragTouchListener).startNow();
+                    return true;
+                }
                 if (dragStartListener != null) {
                     dragStartListener.onDragStart(item);
                     return true;
@@ -329,6 +429,9 @@ public class LocalVideoAdapter extends RecyclerView.Adapter<LocalVideoAdapter.Ho
             return false;
         int fromType = rows.get(fromPosition).type;
         int toType = rows.get(toPosition).type;
+        if (categoryDetail)
+            return (fromType == TYPE_CATEGORY || fromType == TYPE_VIDEO)
+                    && (toType == TYPE_CATEGORY || toType == TYPE_VIDEO);
         return (fromType == TYPE_CATEGORY && toType == TYPE_CATEGORY)
                 || (fromType == TYPE_VIDEO && toType == TYPE_VIDEO);
     }
@@ -339,6 +442,29 @@ public class LocalVideoAdapter extends RecyclerView.Adapter<LocalVideoAdapter.Ho
         Row row = rows.remove(fromPosition);
         rows.add(toPosition, row);
         notifyItemMoved(fromPosition, toPosition);
+    }
+
+    public boolean moveCategoryNextTo(long categoryId, long targetCategoryId,
+                                      boolean afterTarget) {
+        String key = "category:" + categoryId;
+        String targetKey = "category:" + targetCategoryId;
+        int from = -1;
+        int target = -1;
+        for (int i = 0; i < rows.size(); i++) {
+            Row row = rows.get(i);
+            if (key.equals(row.key)) from = i;
+            if (targetKey.equals(row.key)) target = i;
+        }
+        if (from < 0 || target < 0 || from == target) return false;
+        Row dragged = rows.remove(from);
+        if (from < target) target--;
+        int insertion = afterTarget ? target + 1 : target;
+        if (insertion < 0) insertion = 0;
+        if (insertion > rows.size()) insertion = rows.size();
+        rows.add(insertion, dragged);
+        if (insertion == from) return false;
+        notifyItemMoved(from, insertion);
+        return true;
     }
 
     public CacheCategory getCategoryAt(int position) {
@@ -367,6 +493,15 @@ public class LocalVideoAdapter extends RecyclerView.Adapter<LocalVideoAdapter.Ho
         return result;
     }
 
+    public ArrayList<String> getOrderedRowKeys() {
+        ArrayList<String> result = new ArrayList<>();
+        for (Row row : rows) {
+            if (row.type == TYPE_CATEGORY || row.type == TYPE_VIDEO)
+                result.add(row.key);
+        }
+        return result;
+    }
+
     public interface OnPrimaryActionListener {
         void onPrimaryAction();
     }
@@ -391,6 +526,7 @@ public class LocalVideoAdapter extends RecyclerView.Adapter<LocalVideoAdapter.Ho
         final TextView title;
         final TextView extra;
         final ImageView cover;
+        View.OnTouchListener dragTouchListener;
 
         Holder(@NonNull View itemView, int viewType) {
             super(itemView);
@@ -413,6 +549,71 @@ public class LocalVideoAdapter extends RecyclerView.Adapter<LocalVideoAdapter.Ho
                 extra = itemView.findViewById(R.id.text_extra);
                 cover = itemView.findViewById(R.id.img_cover);
             }
+        }
+    }
+
+    private final class DragTouchListener implements View.OnTouchListener {
+        private final Holder holder;
+        private float downX;
+        private float downY;
+        private boolean waiting;
+        private boolean dragStarted;
+
+        private final Runnable startRunnable = () -> {
+            if (!waiting) return;
+            waiting = false;
+            startNow();
+        };
+
+        DragTouchListener(Holder holder) {
+            this.holder = holder;
+        }
+
+        void cancel() {
+            waiting = false;
+            dragHandler.removeCallbacks(startRunnable);
+        }
+
+        void startNow() {
+            if (dragStarted
+                    || holder.getAdapterPosition() == RecyclerView.NO_POSITION)
+                return;
+            cancel();
+            dragStarted = true;
+            holder.itemView.cancelLongPress();
+            if (dragStartListener != null)
+                dragStartListener.onDragStart(holder);
+        }
+
+        @Override
+        public boolean onTouch(View view, MotionEvent event) {
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    cancel();
+                    dragStarted = false;
+                    downX = event.getX();
+                    downY = event.getY();
+                    waiting = true;
+                    dragHandler.postDelayed(startRunnable,
+                            DRAG_START_DELAY_MS);
+                    break;
+                case MotionEvent.ACTION_MOVE:
+                    if (waiting) {
+                        float dx = event.getX() - downX;
+                        float dy = event.getY() - downY;
+                        if (dx * dx + dy * dy
+                                > dragTouchSlop * dragTouchSlop)
+                            cancel();
+                    }
+                    break;
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    cancel();
+                    break;
+                default:
+                    break;
+            }
+            return false;
         }
     }
 

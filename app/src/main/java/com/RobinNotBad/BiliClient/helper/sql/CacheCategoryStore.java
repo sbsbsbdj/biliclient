@@ -29,7 +29,8 @@ public final class CacheCategoryStore {
         SQLiteDatabase database = new CacheCategorySqlHelper(
                 BiliTerminal.context).getReadableDatabase();
         Cursor cursor = database.rawQuery(
-                "select id,name,cover,parent_id from cache_category " +
+                "select id,name,cover,parent_id,sort_order " +
+                        "from cache_category " +
                         "order by sort_order,id", null);
         try {
             while (cursor.moveToNext()) {
@@ -37,6 +38,7 @@ public final class CacheCategoryStore {
                         cursor.getLong(0), cursor.getString(1));
                 category.cover = cursor.getString(2);
                 category.parentId = cursor.getLong(3);
+                category.sortOrder = cursor.getInt(4);
                 categories.add(category);
             }
         } finally {
@@ -52,7 +54,8 @@ public final class CacheCategoryStore {
         SQLiteDatabase database = new CacheCategorySqlHelper(
                 BiliTerminal.context).getReadableDatabase();
         Cursor cursor = database.rawQuery(
-                "select id,name,cover,parent_id from cache_category " +
+                "select id,name,cover,parent_id,sort_order " +
+                        "from cache_category " +
                         "where id=? limit 1",
                 new String[]{String.valueOf(categoryId)});
         try {
@@ -61,6 +64,7 @@ public final class CacheCategoryStore {
                     cursor.getLong(0), cursor.getString(1));
             category.cover = cursor.getString(2);
             category.parentId = cursor.getLong(3);
+            category.sortOrder = cursor.getInt(4);
             return category;
         } finally {
             cursor.close();
@@ -74,15 +78,20 @@ public final class CacheCategoryStore {
 
     public static long createCategory(String name, long parentId) {
         String cleanName = validateName(name);
+        if (parentId < 0)
+            throw new IllegalArgumentException("父分类不存在");
         SQLiteDatabase database = new CacheCategorySqlHelper(
                 BiliTerminal.context).getWritableDatabase();
         try {
+            if (parentId > 0 && !categoryExists(database, parentId))
+                throw new IllegalArgumentException("父分类不存在");
             ContentValues values = new ContentValues();
             values.put("name", cleanName);
             values.put("cover", "");
             values.put("parent_id", parentId);
-            values.put("sort_order",
-                    nextCategorySortOrder(database, parentId));
+            values.put("sort_order", parentId == 0
+                    ? nextCategorySortOrder(database, 0)
+                    : nextCombinedSortOrder(database, parentId));
             values.put("created_at", System.currentTimeMillis());
             return database.insertOrThrow("cache_category", null, values);
         } finally {
@@ -135,10 +144,13 @@ public final class CacheCategoryStore {
                 BiliTerminal.context).getWritableDatabase();
         database.beginTransaction();
         try {
+            int sortOrder = categoryId == 0
+                    ? nextVideoSortOrder(database, 0)
+                    : nextCombinedSortOrder(database, categoryId);
             ContentValues relation = new ContentValues();
             relation.put("item_key", itemKey);
             relation.put("category_id", categoryId);
-            relation.put("sort_order", nextVideoSortOrder(database, categoryId));
+            relation.put("sort_order", sortOrder);
             relation.put("updated_at", System.currentTimeMillis());
             database.insertWithOnConflict("cache_video_category", null,
                     relation, SQLiteDatabase.CONFLICT_REPLACE);
@@ -263,8 +275,9 @@ public final class CacheCategoryStore {
             }
             ContentValues values = new ContentValues();
             values.put("parent_id", parentId);
-            values.put("sort_order",
-                    nextCategorySortOrder(database, parentId));
+            values.put("sort_order", parentId == 0
+                    ? nextCategorySortOrder(database, 0)
+                    : nextCombinedSortOrder(database, parentId));
             int updated = database.update("cache_category", values, "id=?",
                     new String[]{String.valueOf(categoryId)});
             if (updated <= 0) {
@@ -280,6 +293,57 @@ public final class CacheCategoryStore {
             database.close();
         }
         return result;
+    }
+
+    public static void reorderItems(long containerId,
+                                    List<String> rowKeys) {
+        if (containerId <= 0 || rowKeys == null || rowKeys.isEmpty())
+            return;
+        SQLiteDatabase database = new CacheCategorySqlHelper(
+                BiliTerminal.context).getWritableDatabase();
+        database.beginTransaction();
+        try {
+            for (int i = 0; i < rowKeys.size(); i++) {
+                String key = rowKeys.get(i);
+                if (key == null) continue;
+                if (key.startsWith("category:")) {
+                    long categoryId;
+                    try {
+                        categoryId = Long.parseLong(
+                                key.substring("category:".length()));
+                    } catch (NumberFormatException ignored) {
+                        continue;
+                    }
+                    ContentValues values = new ContentValues();
+                    values.put("sort_order", i);
+                    database.update("cache_category", values,
+                            "id=? and parent_id=?",
+                            new String[]{String.valueOf(categoryId),
+                                    String.valueOf(containerId)});
+                } else if (key.startsWith("video:")) {
+                    String itemKey = key.substring("video:".length());
+                    ContentValues insert = new ContentValues();
+                    insert.put("item_key", itemKey);
+                    insert.put("category_id", containerId);
+                    insert.put("sort_order", i);
+                    insert.put("updated_at", System.currentTimeMillis());
+                    database.insertWithOnConflict("cache_video_category",
+                            null, insert, SQLiteDatabase.CONFLICT_IGNORE);
+
+                    ContentValues update = new ContentValues();
+                    update.put("sort_order", i);
+                    update.put("updated_at", System.currentTimeMillis());
+                    database.update("cache_video_category", update,
+                            "item_key=? and category_id=?",
+                            new String[]{itemKey,
+                                    String.valueOf(containerId)});
+                }
+            }
+            database.setTransactionSuccessful();
+        } finally {
+            database.endTransaction();
+            database.close();
+        }
     }
 
     public static void reorderVideos(long categoryId, List<String> itemKeys) {
@@ -323,6 +387,32 @@ public final class CacheCategoryStore {
         } finally {
             cursor.close();
         }
+    }
+
+    private static int nextCombinedSortOrder(SQLiteDatabase database,
+                                             long containerId) {
+        int maxOrder = -1;
+        Cursor categoryCursor = database.rawQuery(
+                "select coalesce(max(sort_order),-1) from cache_category " +
+                        "where parent_id=?",
+                new String[]{String.valueOf(containerId)});
+        try {
+            if (categoryCursor.moveToFirst())
+                maxOrder = Math.max(maxOrder, categoryCursor.getInt(0));
+        } finally {
+            categoryCursor.close();
+        }
+        Cursor videoCursor = database.rawQuery(
+                "select coalesce(max(sort_order),-1) " +
+                        "from cache_video_category where category_id=?",
+                new String[]{String.valueOf(containerId)});
+        try {
+            if (videoCursor.moveToFirst())
+                maxOrder = Math.max(maxOrder, videoCursor.getInt(0));
+        } finally {
+            videoCursor.close();
+        }
+        return maxOrder + 1;
     }
 
     private static String getCategoryName(SQLiteDatabase database,

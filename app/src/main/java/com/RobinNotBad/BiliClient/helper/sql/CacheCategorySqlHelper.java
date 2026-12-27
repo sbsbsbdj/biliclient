@@ -8,7 +8,7 @@ import androidx.annotation.Nullable;
 
 public class CacheCategorySqlHelper extends SQLiteOpenHelper {
     public CacheCategorySqlHelper(@Nullable Context context) {
-        super(context, "cache_category.db", null, 4);
+        super(context, "cache_category.db", null, 5);
     }
 
     @Override
@@ -56,6 +56,16 @@ public class CacheCategorySqlHelper extends SQLiteOpenHelper {
             db.execSQL("create unique index if not exists " +
                     "cache_category_name_parent " +
                     "on cache_category(parent_id,name)");
+        }
+        if (oldVersion < 5) {
+            // v4 stored child folders and videos in two independent orders.
+            // Shift videos after existing child folders so the initial
+            // combined list matches the previous display order.
+            db.execSQL("update cache_video_category " +
+                    "set sort_order = sort_order + coalesce((" +
+                    "select max(c.sort_order) + 1 from cache_category c " +
+                    "where c.parent_id = cache_video_category.category_id" +
+                    "),0) where category_id > 0");
         }
     }
 }
