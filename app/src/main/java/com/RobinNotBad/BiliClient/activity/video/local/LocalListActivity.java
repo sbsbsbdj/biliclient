@@ -269,6 +269,10 @@ public class LocalListActivity extends InstanceActivity {
             adapter.setOnCreateSubcategoryListener(
                     this::showCreateSubcategoryDialog);
             adapter.setOnCategoryClickListener(this::openCategory);
+            adapter.setOnCategoryLongClickListener(
+                    this::handleCategoryLongPressRelease);
+            adapter.setOnVideoLongClickListener(
+                    this::handleVideoLongPressRelease);
             adapter.setOnDownloadClickListener(view ->
                     startActivity(new Intent(this, DownloadListActivity.class)));
             recyclerView.setLayoutManager(getLayoutManager());
@@ -292,8 +296,10 @@ public class LocalListActivity extends InstanceActivity {
                     });
             itemTouchHelper = new ItemTouchHelper(dragCallback);
             itemTouchHelper.attachToRecyclerView(recyclerView);
-            adapter.setOnDragStartListener(holder ->
-                    itemTouchHelper.startDrag(holder));
+            adapter.setOnDragStartListener((holder, startedByMove) -> {
+                dragCallback.setStartedByMove(startedByMove);
+                itemTouchHelper.startDrag(holder);
+            });
         }
         adapter.submitData(new ArrayList<>(categories),
                 new ArrayList<>(visibleVideos), loadedOrder);
@@ -344,7 +350,7 @@ public class LocalListActivity extends InstanceActivity {
     private void showCategoryActions(CacheCategory category) {
         String[] actions = category.parentId == 0
                 ? new String[]{"重命名", "删除分类"}
-                : new String[]{"重命名", "移到顶层", "删除分类"};
+                : new String[]{"重命名", "移出父分类", "删除分类"};
         new AlertDialog.Builder(this)
                 .setTitle(category.name)
                 .setItems(actions, (dialog, which) -> {
@@ -377,7 +383,7 @@ public class LocalListActivity extends InstanceActivity {
             final int moveResult = result;
             runOnUiThread(() -> {
                 MsgUtil.showMsg(moveResultMessage(moveResult,
-                        "已移到顶层分类", "顶层已有同名分类，未移动"));
+                        "已移出父分类", "顶层已有同名分类，未移动"));
                 loadData();
             });
         });
@@ -660,6 +666,8 @@ public class LocalListActivity extends InstanceActivity {
         private CacheCategory reorderTarget;
         private boolean reorderAfter;
         private boolean moved;
+        private boolean startedByMove;
+        private boolean dragStartedByMove;
         private float touchX;
         private float touchY;
         private boolean hasTouch;
@@ -747,6 +755,10 @@ public class LocalListActivity extends InstanceActivity {
             setHoverTargets(null, null, false);
         }
 
+        void setStartedByMove(boolean startedByMove) {
+            this.startedByMove = startedByMove;
+        }
+
         @Override
         public int getMovementFlags(@NonNull RecyclerView recyclerView,
                                     @NonNull RecyclerView.ViewHolder viewHolder) {
@@ -767,7 +779,7 @@ public class LocalListActivity extends InstanceActivity {
 
         @Override
         public float getMoveThreshold(@NonNull RecyclerView.ViewHolder viewHolder) {
-            return 0.35f;
+            return 0.18f;
         }
 
         @Override
@@ -837,6 +849,8 @@ public class LocalListActivity extends InstanceActivity {
                 draggingVideo = adapter.getVideoAt(position);
                 draggingView = holder.itemView;
                 moved = false;
+                dragStartedByMove = startedByMove;
+                startedByMove = false;
                 if (recyclerView != null) recyclerView.invalidate();
             }
             super.onSelectedChanged(holder, actionState);
@@ -852,6 +866,8 @@ public class LocalListActivity extends InstanceActivity {
             CacheCategory reorder = reorderTarget;
             boolean after = reorderAfter;
             boolean wasMoved = moved;
+            boolean startedDragByMove = dragStartedByMove;
+            dragStartedByMove = false;
             resetHoverTargets();
             if (draggingView != null) draggingView.setAlpha(1f);
             draggingView = null;
@@ -874,6 +890,8 @@ public class LocalListActivity extends InstanceActivity {
             } else if (wasMoved) {
                 clearPendingLongPress();
                 persistCurrentOrder();
+            } else if (startedDragByMove) {
+                clearPendingLongPress();
             } else if (category != null) {
                 handleCategoryLongPressRelease(category);
             } else if (video != null) {

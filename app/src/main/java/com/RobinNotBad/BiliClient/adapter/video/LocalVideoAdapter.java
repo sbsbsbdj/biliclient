@@ -11,6 +11,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewConfiguration;
+import android.view.ViewParent;
 import android.widget.ImageView;
 import android.widget.TextView;
 
@@ -48,12 +49,13 @@ public class LocalVideoAdapter extends RecyclerView.Adapter<LocalVideoAdapter.Ho
     private static final int TYPE_SECTION = 3;
     private static final int TYPE_VIDEO = 4;
     private static final int TYPE_CREATE_SUB = 5;
-    private static final long DRAG_START_DELAY_MS = 320L;
+    private static final long HOLD_TO_DRAG_MS = 320L;
 
     private final Context context;
     private final boolean categoryDetail;
     private final Handler dragHandler = new Handler(Looper.getMainLooper());
     private final int dragTouchSlop;
+    private final int dragActivationSlop;
     private ArrayList<Row> rows = new ArrayList<>();
     private OnPrimaryActionListener primaryActionListener;
     private OnCategoryActionListener categoryClickListener;
@@ -69,6 +71,7 @@ public class LocalVideoAdapter extends RecyclerView.Adapter<LocalVideoAdapter.Ho
         this.context = context;
         this.categoryDetail = categoryDetail;
         dragTouchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
+        dragActivationSlop = Math.max(4, dragTouchSlop / 2);
         setHasStableIds(true);
     }
 
@@ -315,19 +318,7 @@ public class LocalVideoAdapter extends RecyclerView.Adapter<LocalVideoAdapter.Ho
                     categoryClickListener.onCategoryAction(category);
             });
             item.itemView.setOnTouchListener(item.dragTouchListener);
-            item.itemView.setOnLongClickListener(view -> {
-                if (item.dragTouchListener instanceof DragTouchListener) {
-                    ((DragTouchListener) item.dragTouchListener).startNow();
-                    return true;
-                }
-                if (dragStartListener != null) {
-                    dragStartListener.onDragStart(item);
-                    return true;
-                }
-                if (categoryLongClickListener == null) return false;
-                categoryLongClickListener.onCategoryAction(category);
-                return true;
-            });
+            item.itemView.setOnLongClickListener(null);
         } else if (row.type == TYPE_SECTION) {
             item.itemView.setOnTouchListener(null);
             item.title.setText(row.sectionLabel);
@@ -338,19 +329,7 @@ public class LocalVideoAdapter extends RecyclerView.Adapter<LocalVideoAdapter.Ho
             showVideo(item, video);
             item.itemView.setOnClickListener(view -> playVideo(video));
             item.itemView.setOnTouchListener(item.dragTouchListener);
-            item.itemView.setOnLongClickListener(view -> {
-                if (item.dragTouchListener instanceof DragTouchListener) {
-                    ((DragTouchListener) item.dragTouchListener).startNow();
-                    return true;
-                }
-                if (dragStartListener != null) {
-                    dragStartListener.onDragStart(item);
-                    return true;
-                }
-                if (videoLongClickListener == null) return false;
-                videoLongClickListener.onVideoAction(video);
-                return true;
-            });
+            item.itemView.setOnLongClickListener(null);
         }
     }
 
@@ -515,7 +494,7 @@ public class LocalVideoAdapter extends RecyclerView.Adapter<LocalVideoAdapter.Ho
     }
 
     public interface OnDragStartListener {
-        void onDragStart(RecyclerView.ViewHolder holder);
+        void onDragStart(RecyclerView.ViewHolder holder, boolean startedByMove);
     }
 
     public interface OnCreateSubcategoryListener {
@@ -556,64 +535,105 @@ public class LocalVideoAdapter extends RecyclerView.Adapter<LocalVideoAdapter.Ho
         private final Holder holder;
         private float downX;
         private float downY;
-        private boolean waiting;
-        private boolean dragStarted;
+        private boolean pressed;
+        private boolean armed;
+        private boolean dragging;
 
-        private final Runnable startRunnable = () -> {
-            if (!waiting) return;
-            waiting = false;
-            startNow();
-        };
+        private final Runnable armRunnable;
 
         DragTouchListener(Holder holder) {
             this.holder = holder;
+            armRunnable = () -> {
+                if (!pressed || dragging) return;
+                armed = true;
+                ViewParent parent = holder.itemView.getParent();
+                if (parent != null)
+                    parent.requestDisallowInterceptTouchEvent(true);
+            };
         }
 
         void cancel() {
-            waiting = false;
-            dragHandler.removeCallbacks(startRunnable);
+            pressed = false;
+            armed = false;
+            dragHandler.removeCallbacks(armRunnable);
+            ViewParent parent = holder.itemView.getParent();
+            if (parent != null)
+                parent.requestDisallowInterceptTouchEvent(false);
         }
 
-        void startNow() {
-            if (dragStarted
-                    || holder.getAdapterPosition() == RecyclerView.NO_POSITION)
+        private void startDragNow() {
+            if (dragging
+                    || holder.getAdapterPosition() == RecyclerView.NO_POSITION) {
+                cancel();
                 return;
+            }
             cancel();
-            dragStarted = true;
+            dragging = true;
             holder.itemView.cancelLongPress();
             if (dragStartListener != null)
-                dragStartListener.onDragStart(holder);
+                dragStartListener.onDragStart(holder, true);
+        }
+
+        private void notifyLongPress() {
+            int position = holder.getAdapterPosition();
+            if (position == RecyclerView.NO_POSITION) return;
+            CacheCategory category = LocalVideoAdapter.this.getCategoryAt(position);
+            if (category != null) {
+                if (categoryLongClickListener != null)
+                    categoryLongClickListener.onCategoryAction(category);
+                return;
+            }
+            LocalVideo video = LocalVideoAdapter.this.getVideoAt(position);
+            if (video != null && videoLongClickListener != null)
+                videoLongClickListener.onVideoAction(video);
         }
 
         @Override
         public boolean onTouch(View view, MotionEvent event) {
+            boolean handled = false;
             switch (event.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
                     cancel();
-                    dragStarted = false;
+                    dragging = false;
                     downX = event.getX();
                     downY = event.getY();
-                    waiting = true;
-                    dragHandler.postDelayed(startRunnable,
-                            DRAG_START_DELAY_MS);
+                    pressed = true;
+                    dragHandler.postDelayed(armRunnable, HOLD_TO_DRAG_MS);
                     break;
                 case MotionEvent.ACTION_MOVE:
-                    if (waiting) {
-                        float dx = event.getX() - downX;
-                        float dy = event.getY() - downY;
-                        if (dx * dx + dy * dy
+                    if (!pressed || dragging) break;
+                    float dx = event.getX() - downX;
+                    float dy = event.getY() - downY;
+                    float distanceSquared = dx * dx + dy * dy;
+                    if (!armed) {
+                        if (distanceSquared
                                 > dragTouchSlop * dragTouchSlop)
                             cancel();
+                    } else if (distanceSquared
+                            > dragActivationSlop * dragActivationSlop) {
+                        startDragNow();
+                        handled = true;
                     }
                     break;
                 case MotionEvent.ACTION_UP:
+                    boolean longPress = pressed && armed && !dragging;
+                    cancel();
+                    dragging = false;
+                    if (longPress) {
+                        view.cancelLongPress();
+                        view.setPressed(false);
+                        notifyLongPress();
+                        handled = true;
+                    }
+                    break;
                 case MotionEvent.ACTION_CANCEL:
                     cancel();
+                    dragging = false;
                     break;
                 default:
                     break;
             }
-            return false;
+            return handled;
         }
     }
 
