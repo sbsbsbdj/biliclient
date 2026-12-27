@@ -74,7 +74,7 @@
 
 - 继续支持 Android 4.0 及以上设备。
 - 保留 `armeabi-v7a`、`x86` 和原项目已有的 ABI 配置。
-- 提供原包名 APK 和可并排安装的调试 APK，便于处理旧安装包的签名冲突。
+- 发布单一可并排安装的调试 APK，便于覆盖保留现有账号、分类、下载和缓存数据。
 - 不提高 `minSdk`，不更改原有设备方向与圆屏适配机制。
 
 ### 6. 缓存播放进度
@@ -168,7 +168,7 @@
 
 从本仓库的 **Releases** 页面下载 APK。
 
-### 推荐：并排安装版
+### 并排安装版（唯一发布包）
 
 文件名：
 
@@ -182,25 +182,9 @@ BiliTerminal-download-cache-side-by-side-debug.apk
 com.RobinNotBad.BiliClient.favoritesdebug
 ```
 
-该版本可以与原包名版本同时安装。此前已经使用并排安装版的设备，应继续安装这个包并使用 `adb install -r` 覆盖升级，以保留账号、分类、下载和缓存数据。
+该版本是当前唯一发布的 APK。已经使用并排安装版的设备应继续使用 `adb install -r` 覆盖升级，以保留账号、分类、下载和缓存数据。
 
-### 原包名版
-
-文件名：
-
-```text
-BiliTerminal-download-cache-original-debug.apk
-```
-
-包名与原项目一致：
-
-```text
-com.RobinNotBad.BiliClient
-```
-
-如果设备上的旧应用使用不同签名，Android 会拒绝覆盖安装。此时请使用并排安装版，或在备份必要数据后卸载旧版。
-
-所有 APK 均为 debug 签名，不适合用于正式商店发布，也不包含发布签名密钥。
+Release 页面不再同时提供原包名 APK，避免重复发布和误装两个包。APK 使用 debug 签名，不适合直接提交应用商店，也不包含发布签名密钥。
 
 ## 从源码构建
 
@@ -211,10 +195,10 @@ com.RobinNotBad.BiliClient
 - Android SDK Build-Tools 30.0.3 或与 Android Gradle Plugin 7.3.1 兼容的版本
 - Gradle 7.4（仓库自带 Wrapper）
 
-### 构建原包名 debug APK
+### 构建发布用 debug APK
 
 ```bash
-./gradlew assembleDebug
+./gradlew assembleDebug -PseparateInstall=true
 ```
 
 输出：
@@ -223,13 +207,7 @@ com.RobinNotBad.BiliClient
 app/build/outputs/apk/debug/app-debug.apk
 ```
 
-### 构建可并排安装的 debug APK
-
-```bash
-./gradlew assembleDebug -PseparateInstall=true
-```
-
-该构建会使用 `.favoritesdebug` 包名后缀。后缀为兼容此前测试包而保留，不表示功能只包含收藏夹修复。
+该构建使用 `.favoritesdebug` 包名后缀。发布流程只构建并上传这一个 APK；后缀为兼容现有安装包而保留，不表示功能只包含收藏夹修复。
 
 ### Windows 中文路径
 
