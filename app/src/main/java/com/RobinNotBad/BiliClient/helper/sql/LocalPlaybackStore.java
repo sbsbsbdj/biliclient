@@ -124,6 +124,37 @@ public final class LocalPlaybackStore {
                 new String[]{cacheKey, episodeKey});
     }
 
+    public static void migrateLegacyProgress(String cacheKey,
+                                             String episodeKey,
+                                             long aid, long cid) {
+        if (cacheKey == null || episodeKey == null || aid <= 0 || cid <= 0)
+            return;
+        String oldKey = "local:" + cacheKey + ":" + episodeKey;
+        String newKey = "online:" + aid + ":" + cid;
+        LocalPlaybackProgress oldProgress;
+        try {
+            oldProgress = getProgress(oldKey);
+            if (oldProgress == null) return;
+            if (getProgress(newKey) == null) {
+                ContentValues values = new ContentValues();
+                values.put("progress_key", newKey);
+                values.put("cache_key", cacheKey);
+                values.put("episode_key", episodeKey);
+                values.put("aid", aid);
+                values.put("cid", cid);
+                values.put("position_ms", oldProgress.positionMs);
+                values.put("duration_ms", oldProgress.durationMs);
+                values.put("completed", oldProgress.completed ? 1 : 0);
+                values.put("updated_at", oldProgress.updatedAt);
+                getHelper().getWritableDatabase().insertWithOnConflict(
+                        "playback_progress", null, values,
+                        SQLiteDatabase.CONFLICT_REPLACE);
+            }
+            deleteProgress(oldKey);
+        } catch (Exception ignored) {
+        }
+    }
+
     public static void upsertEvent(LocalPlaybackEvent event) {
         if (event == null || event.aid <= 0 || event.cid <= 0
                 || event.accountMid <= 0 || event.watchedMs < 1000) return;

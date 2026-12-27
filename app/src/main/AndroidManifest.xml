@@ -195,6 +195,11 @@
             android:label="添加视频到分类"
             android:screenOrientation="locked" />
         <activity
+            android:name=".activity.video.local.LegacyCacheRepairActivity"
+            android:exported="false"
+            android:label="补全旧缓存信息"
+            android:screenOrientation="locked" />
+        <activity
             android:name=".activity.DownloadActivity"
             android:exported="false"
             android:label="下载"
