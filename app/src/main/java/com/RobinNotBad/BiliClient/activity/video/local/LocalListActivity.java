@@ -3,6 +3,8 @@ package com.RobinNotBad.BiliClient.activity.video.local;
 import android.annotation.SuppressLint;
 import android.content.Intent;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.View;
 import android.widget.EditText;
 import android.widget.TextView;
@@ -30,6 +32,7 @@ import java.io.File;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 
@@ -92,53 +95,102 @@ public class LocalListActivity extends InstanceActivity {
         CenterThreadPool.run(() -> {
             runOnUiThread(() -> swipeRefreshLayout.setRefreshing(true));
             ArrayList<LocalVideo> scanned = LocalCacheScanner.scan();
-            ArrayList<CacheCategory> loadedCategories = CacheCategoryStore.getCategories();
-            Map<Long, Integer> counts = new HashMap<>();
+            ArrayList<CacheCategory> allCategories =
+                    CacheCategoryStore.getCategories();
+            Map<Long, ArrayList<LocalVideo>> videosByCategory = new HashMap<>();
             for (LocalVideo video : scanned) {
-                Integer count = counts.get(video.categoryId);
-                counts.put(video.categoryId, count == null ? 1 : count + 1);
-            }
-            for (CacheCategory category : loadedCategories) {
-                Integer count = counts.get(category.id);
-                category.videoCount = count == null ? 0 : count;
-            }
-            for (CacheCategory category : loadedCategories) {
-                String cover = "";
-                for (LocalVideo video : scanned) {
-                    if (video.categoryId == category.id) {
-                        cover = video.cover;
-                        break;
-                    }
+                ArrayList<LocalVideo> list =
+                        videosByCategory.get(video.categoryId);
+                if (list == null) {
+                    list = new ArrayList<>();
+                    videosByCategory.put(video.categoryId, list);
                 }
-                if (cover.equals(category.cover)) continue;
-                CacheCategoryStore.updateCover(category.id, cover);
-                category.cover = cover;
+                list.add(video);
+            }
+            for (Map.Entry<Long, ArrayList<LocalVideo>> entry
+                    : videosByCategory.entrySet()) {
+                Map<String, Integer> videoOrder =
+                        CacheCategoryStore.getVideoOrder(entry.getKey());
+                Collections.sort(entry.getValue(), (left, right) -> {
+                    Integer leftOrder = videoOrder.get(left.cacheKey);
+                    Integer rightOrder = videoOrder.get(right.cacheKey);
+                    if (leftOrder != null || rightOrder != null) {
+                        if (leftOrder == null) return 1;
+                        if (rightOrder == null) return -1;
+                        if (!leftOrder.equals(rightOrder))
+                            return leftOrder < rightOrder ? -1 : 1;
+                    }
+                    return left.title.compareToIgnoreCase(right.title);
+                });
             }
 
-            ArrayList<LocalVideo> visible = new ArrayList<>();
-            for (LocalVideo video : scanned) {
-                if (categoryId == CacheCategoryStore.UNCLASSIFIED) {
-                    if (video.categoryId == CacheCategoryStore.UNCLASSIFIED)
-                        visible.add(video);
-                } else if (video.categoryId == categoryId) {
-                    visible.add(video);
+            Map<Long, ArrayList<CacheCategory>> childrenByParent =
+                    new HashMap<>();
+            for (CacheCategory category : allCategories) {
+                ArrayList<CacheCategory> children =
+                        childrenByParent.get(category.parentId);
+                if (children == null) {
+                    children = new ArrayList<>();
+                    childrenByParent.put(category.parentId, children);
+                }
+                children.add(category);
+            }
+
+            HashMap<Long, CategorySummary> memo = new HashMap<>();
+            for (CacheCategory category : allCategories) {
+                CategorySummary summary = summarizeCategory(category.id,
+                        childrenByParent, videosByCategory,
+                        memo, new HashSet<Long>());
+                category.videoCount = summary.videoCount;
+                String cover = summary.cover == null ? "" : summary.cover;
+                if (!cover.equals(category.cover)) {
+                    CacheCategoryStore.updateCover(category.id, cover);
+                    category.cover = cover;
                 }
             }
-            Map<String, Integer> videoOrder =
-                    CacheCategoryStore.getVideoOrder(categoryId);
-            Collections.sort(visible, (left, right) -> {
-                Integer leftOrder = videoOrder.get(left.cacheKey);
-                Integer rightOrder = videoOrder.get(right.cacheKey);
-                if (leftOrder != null || rightOrder != null) {
-                    if (leftOrder == null) return 1;
-                    if (rightOrder == null) return -1;
-                    if (!leftOrder.equals(rightOrder))
-                        return leftOrder < rightOrder ? -1 : 1;
-                }
-                return left.title.compareToIgnoreCase(right.title);
-            });
-            runOnUiThread(() -> showData(loadedCategories, visible));
+
+            ArrayList<CacheCategory> pageCategories =
+                    childrenByParent.get(categoryId);
+            if (pageCategories == null) pageCategories = new ArrayList<>();
+            ArrayList<LocalVideo> visible = videosByCategory.get(categoryId);
+            if (visible == null) visible = new ArrayList<>();
+            final ArrayList<CacheCategory> loadedCategories = pageCategories;
+            final ArrayList<LocalVideo> loadedVideos = visible;
+            runOnUiThread(() -> showData(loadedCategories, loadedVideos));
         });
+    }
+
+    private CategorySummary summarizeCategory(long categoryId,
+                                              Map<Long, ArrayList<CacheCategory>> childrenByParent,
+                                              Map<Long, ArrayList<LocalVideo>> videosByCategory,
+                                              Map<Long, CategorySummary> memo,
+                                              HashSet<Long> visiting) {
+        CategorySummary cached = memo.get(categoryId);
+        if (cached != null) return cached;
+        CategorySummary summary = new CategorySummary();
+        if (!visiting.add(categoryId)) return summary;
+
+        ArrayList<CacheCategory> children = childrenByParent.get(categoryId);
+        if (children != null) {
+            for (CacheCategory child : children) {
+                CategorySummary childSummary = summarizeCategory(child.id,
+                        childrenByParent, videosByCategory, memo, visiting);
+                summary.videoCount += childSummary.videoCount;
+                if (summary.cover.isEmpty()
+                        && childSummary.cover != null
+                        && !childSummary.cover.isEmpty())
+                    summary.cover = childSummary.cover;
+            }
+        }
+        ArrayList<LocalVideo> directVideos = videosByCategory.get(categoryId);
+        if (directVideos != null) {
+            summary.videoCount += directVideos.size();
+            if (summary.cover.isEmpty() && !directVideos.isEmpty())
+                summary.cover = directVideos.get(0).cover;
+        }
+        visiting.remove(categoryId);
+        memo.put(categoryId, summary);
+        return summary;
     }
 
     private void showData(ArrayList<CacheCategory> loadedCategories,
@@ -152,6 +204,8 @@ public class LocalListActivity extends InstanceActivity {
             adapter = new LocalVideoAdapter(this,
                     categoryId != CacheCategoryStore.UNCLASSIFIED);
             adapter.setOnPrimaryActionListener(this::onPrimaryCreateClick);
+            adapter.setOnCreateSubcategoryListener(
+                    this::showCreateSubcategoryDialog);
             adapter.setOnCategoryClickListener(this::openCategory);
             adapter.setOnDownloadClickListener(view ->
                     startActivity(new Intent(this, DownloadListActivity.class)));
@@ -179,6 +233,18 @@ public class LocalListActivity extends InstanceActivity {
         });
     }
 
+    private void showCreateSubcategoryDialog() {
+        if (categoryId == CacheCategoryStore.UNCLASSIFIED) return;
+        showNameDialog("新建子分类", "", name -> {
+            try {
+                CacheCategoryStore.createCategory(name, categoryId);
+                loadData();
+            } catch (Exception e) {
+                MsgUtil.showMsg(readableNameError(e));
+            }
+        });
+    }
+
     private void onPrimaryCreateClick() {
         if (categoryId == CacheCategoryStore.UNCLASSIFIED) {
             showCreateCategoryDialog();
@@ -196,7 +262,9 @@ public class LocalListActivity extends InstanceActivity {
     }
 
     private void showCategoryActions(CacheCategory category) {
-        String[] actions = {"重命名", "删除分类"};
+        String[] actions = category.parentId == 0
+                ? new String[]{"重命名", "删除分类"}
+                : new String[]{"重命名", "移到顶层", "删除分类"};
         new AlertDialog.Builder(this)
                 .setTitle(category.name)
                 .setItems(actions, (dialog, which) -> {
@@ -210,10 +278,29 @@ public class LocalListActivity extends InstanceActivity {
                                 MsgUtil.showMsg(readableNameError(e));
                             }
                         });
+                    } else if (category.parentId != 0 && which == 1) {
+                        moveCategoryToTopLevel(category);
                     } else {
                         deleteCategory(category);
                     }
                 }).show();
+    }
+
+    private void moveCategoryToTopLevel(CacheCategory category) {
+        CenterThreadPool.run(() -> {
+            int result;
+            try {
+                result = CacheCategoryStore.moveCategory(category.id, 0);
+            } catch (Exception ignored) {
+                result = CacheCategoryStore.MOVE_RESULT_INVALID;
+            }
+            final int moveResult = result;
+            runOnUiThread(() -> {
+                MsgUtil.showMsg(moveResultMessage(moveResult,
+                        "已移到顶层分类", "顶层已有同名分类，未移动"));
+                loadData();
+            });
+        });
     }
 
     private void deleteCategory(CacheCategory category) {
@@ -280,18 +367,60 @@ public class LocalListActivity extends InstanceActivity {
         visibleVideos.clear();
         visibleVideos.addAll(orderedVideos);
         CenterThreadPool.run(() -> {
-            if (categoryId == CacheCategoryStore.UNCLASSIFIED) {
-                ArrayList<Long> categoryIds = new ArrayList<>();
-                for (CacheCategory category : orderedCategories)
-                    categoryIds.add(category.id);
-                CacheCategoryStore.reorderCategories(categoryIds);
-            }
+            ArrayList<Long> categoryIds = new ArrayList<>();
+            for (CacheCategory category : orderedCategories)
+                categoryIds.add(category.id);
+            CacheCategoryStore.reorderCategories(categoryIds);
             ArrayList<String> videoKeys = new ArrayList<>();
             for (LocalVideo video : orderedVideos)
                 videoKeys.add(video.cacheKey);
             CacheCategoryStore.reorderVideos(categoryId, videoKeys);
+            runOnUiThread(this::loadData);
         });
         MsgUtil.showMsg("顺序已保存");
+    }
+
+    private void nestCategory(CacheCategory category, CacheCategory target) {
+        ArrayList<CacheCategory> orderedCategories =
+                adapter.getOrderedCategories();
+        ArrayList<Long> remainingIds = new ArrayList<>();
+        for (CacheCategory item : orderedCategories) {
+            if (item.id != category.id) remainingIds.add(item.id);
+        }
+        CenterThreadPool.run(() -> {
+            int result;
+            try {
+                result = CacheCategoryStore.moveCategory(category.id,
+                        target.id);
+                if (result == CacheCategoryStore.MOVE_RESULT_MOVED) {
+                    try {
+                        CacheCategoryStore.reorderCategories(remainingIds);
+                    } catch (Exception ignored) {
+                    }
+                }
+            } catch (Exception ignored) {
+                result = CacheCategoryStore.MOVE_RESULT_INVALID;
+            }
+            final int moveResult = result;
+            runOnUiThread(() -> {
+                MsgUtil.showMsg(moveResult == CacheCategoryStore.MOVE_RESULT_MOVED
+                        ? "已放入“" + target.name + "”"
+                        : moveResultMessage(moveResult,
+                        "", "目标分类中已有同名子分类，未移动"));
+                loadData();
+            });
+        });
+    }
+
+    private static String moveResultMessage(int result, String success,
+                                            String nameConflict) {
+        if (result == CacheCategoryStore.MOVE_RESULT_MOVED)
+            return success;
+        if (result == CacheCategoryStore.MOVE_RESULT_NAME_CONFLICT)
+            return nameConflict;
+        if (result == CacheCategoryStore.MOVE_RESULT_CYCLE)
+            return "不能移动到自己的子分类中";
+        return "无法移动分类";
     }
 
     private void removeVideoFromCategory(LocalVideo video) {
@@ -369,10 +498,40 @@ public class LocalListActivity extends InstanceActivity {
         void onName(String name);
     }
 
+    private static class CategorySummary {
+        int videoCount;
+        String cover = "";
+    }
+
     private class DragCallback extends ItemTouchHelper.Callback {
+        private final Handler handler = new Handler(Looper.getMainLooper());
         private CacheCategory draggingCategory;
         private LocalVideo draggingVideo;
+        private CacheCategory nestTarget;
+        private Runnable nestRunnable;
         private boolean moved;
+
+        private void cancelNestCandidate() {
+            if (nestRunnable != null) {
+                handler.removeCallbacks(nestRunnable);
+                nestRunnable = null;
+            }
+            if (nestTarget != null) {
+                nestTarget = null;
+                if (adapter != null) adapter.setNestTarget(-1);
+            }
+        }
+
+        private void scheduleNestCandidate(CacheCategory target) {
+            cancelNestCandidate();
+            if (draggingCategory == null || target == null
+                    || target.id == draggingCategory.id) return;
+            nestRunnable = () -> {
+                nestTarget = target;
+                if (adapter != null) adapter.setNestTarget(target.id);
+            };
+            handler.postDelayed(nestRunnable, 800L);
+        }
 
         @Override
         public int getMovementFlags(@NonNull RecyclerView recyclerView,
@@ -400,11 +559,16 @@ public class LocalListActivity extends InstanceActivity {
             int to = target.getAdapterPosition();
             if (adapter == null || !adapter.canMoveBetween(from, to))
                 return false;
+            CacheCategory targetCategory =
+                    draggingCategory == null ? null : adapter.getCategoryAt(to);
             adapter.moveRow(from, to);
             if (!moved) {
                 moved = true;
                 clearPendingLongPress();
             }
+            if (draggingCategory != null && targetCategory != null
+                    && targetCategory.id != draggingCategory.id)
+                scheduleNestCandidate(targetCategory);
             return true;
         }
 
@@ -430,6 +594,7 @@ public class LocalListActivity extends InstanceActivity {
                     && actionState == ItemTouchHelper.ACTION_STATE_DRAG
                     && adapter != null) {
                 int position = holder.getAdapterPosition();
+                cancelNestCandidate();
                 draggingCategory = adapter.getCategoryAt(position);
                 draggingVideo = adapter.getVideoAt(position);
                 moved = false;
@@ -443,13 +608,19 @@ public class LocalListActivity extends InstanceActivity {
             super.clearView(recyclerView, viewHolder);
             CacheCategory category = draggingCategory;
             LocalVideo video = draggingVideo;
+            CacheCategory target = nestTarget;
             boolean wasMoved = moved;
+            cancelNestCandidate();
             draggingCategory = null;
             draggingVideo = null;
             moved = false;
             if (wasMoved) {
                 clearPendingLongPress();
-                persistCurrentOrder();
+                if (category != null && target != null
+                        && target.id != category.id)
+                    nestCategory(category, target);
+                else
+                    persistCurrentOrder();
             } else if (category != null) {
                 handleCategoryLongPressRelease(category);
             } else if (video != null) {

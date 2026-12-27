@@ -41,6 +41,7 @@ public class LocalVideoAdapter extends RecyclerView.Adapter<LocalVideoAdapter.Ho
     private static final int TYPE_CATEGORY = 2;
     private static final int TYPE_SECTION = 3;
     private static final int TYPE_VIDEO = 4;
+    private static final int TYPE_CREATE_SUB = 5;
 
     private final Context context;
     private final boolean categoryDetail;
@@ -51,6 +52,8 @@ public class LocalVideoAdapter extends RecyclerView.Adapter<LocalVideoAdapter.Ho
     private OnVideoActionListener videoLongClickListener;
     private View.OnClickListener downloadClickListener;
     private OnDragStartListener dragStartListener;
+    private OnCreateSubcategoryListener createSubcategoryListener;
+    private long nestTargetId = -1;
 
     public LocalVideoAdapter(Context context, boolean categoryDetail) {
         this.context = context;
@@ -112,6 +115,29 @@ public class LocalVideoAdapter extends RecyclerView.Adapter<LocalVideoAdapter.Ho
         dragStartListener = listener;
     }
 
+    public void setOnCreateSubcategoryListener(
+            OnCreateSubcategoryListener listener) {
+        createSubcategoryListener = listener;
+    }
+
+    public void setNestTarget(long categoryId) {
+        long old = nestTargetId;
+        nestTargetId = categoryId;
+        notifyCategoryChanged(old);
+        notifyCategoryChanged(categoryId);
+    }
+
+    private void notifyCategoryChanged(long categoryId) {
+        if (categoryId <= 0) return;
+        for (int i = 0; i < rows.size(); i++) {
+            Row row = rows.get(i);
+            if (row.type == TYPE_CATEGORY && row.category.id == categoryId) {
+                notifyItemChanged(i);
+                return;
+            }
+        }
+    }
+
     private ArrayList<Row> buildRows(ArrayList<CacheCategory> categories,
                                      ArrayList<LocalVideo> videos) {
         ArrayList<Row> result = new ArrayList<>();
@@ -121,7 +147,15 @@ public class LocalVideoAdapter extends RecyclerView.Adapter<LocalVideoAdapter.Ho
             result.add(Row.special(TYPE_DOWNLOAD, "download:list"));
             for (CacheCategory category : categories)
                 result.add(Row.category(category));
-            result.add(Row.section("section:unclassified", videos.size()));
+            result.add(Row.section("section:unclassified", videos.size(),
+                    "未分类（" + videos.size() + "）"));
+        } else {
+            result.add(Row.special(TYPE_CREATE_SUB,
+                    "create:subcategory"));
+            for (CacheCategory category : categories)
+                result.add(Row.category(category));
+            result.add(Row.section("section:category-videos", videos.size(),
+                    "分类内视频（" + videos.size() + "）"));
         }
         for (LocalVideo video : videos) result.add(Row.video(video));
         return result;
@@ -141,7 +175,8 @@ public class LocalVideoAdapter extends RecyclerView.Adapter<LocalVideoAdapter.Ho
     @Override
     public Holder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
         int layout;
-        if (viewType == TYPE_CREATE) layout = R.layout.cell_create_folder_button;
+        if (viewType == TYPE_CREATE || viewType == TYPE_CREATE_SUB)
+            layout = R.layout.cell_create_folder_button;
         else if (viewType == TYPE_DOWNLOAD) layout = R.layout.cell_goto;
         else if (viewType == TYPE_CATEGORY) layout = R.layout.cell_cache_category;
         else if (viewType == TYPE_SECTION) layout = R.layout.cell_cache_section_header;
@@ -158,13 +193,23 @@ public class LocalVideoAdapter extends RecyclerView.Adapter<LocalVideoAdapter.Ho
                 if (primaryActionListener != null) primaryActionListener.onPrimaryAction();
             });
             item.itemView.setOnLongClickListener(null);
+        } else if (row.type == TYPE_CREATE_SUB) {
+            item.title.setText("+ 新建子分类");
+            item.itemView.setOnClickListener(view -> {
+                if (createSubcategoryListener != null)
+                    createSubcategoryListener.onCreateSubcategory();
+            });
+            item.itemView.setOnLongClickListener(null);
         } else if (row.type == TYPE_DOWNLOAD) {
             item.title.setText("下载任务");
             item.itemView.setOnClickListener(downloadClickListener);
             item.itemView.setOnLongClickListener(null);
         } else if (row.type == TYPE_CATEGORY) {
             CacheCategory category = row.category;
-            item.title.setText(category.name);
+            boolean nestTarget = category.id == nestTargetId;
+            item.title.setText(nestTarget
+                    ? "松手放入：" + category.name : category.name);
+            item.itemView.setAlpha(nestTarget ? 0.7f : 1f);
             item.extra.setText(String.valueOf(category.videoCount));
             if (category.cover == null || category.cover.isEmpty())
                 item.cover.setImageResource(R.mipmap.placeholder);
@@ -190,7 +235,7 @@ public class LocalVideoAdapter extends RecyclerView.Adapter<LocalVideoAdapter.Ho
                 return true;
             });
         } else if (row.type == TYPE_SECTION) {
-            item.title.setText("未分类（" + row.sectionCount + "）");
+            item.title.setText(row.sectionLabel);
             item.itemView.setOnClickListener(null);
             item.itemView.setOnLongClickListener(null);
         } else {
@@ -338,6 +383,10 @@ public class LocalVideoAdapter extends RecyclerView.Adapter<LocalVideoAdapter.Ho
         void onDragStart(RecyclerView.ViewHolder holder);
     }
 
+    public interface OnCreateSubcategoryListener {
+        void onCreateSubcategory();
+    }
+
     public static class Holder extends RecyclerView.ViewHolder {
         final TextView title;
         final TextView extra;
@@ -353,7 +402,9 @@ public class LocalVideoAdapter extends RecyclerView.Adapter<LocalVideoAdapter.Ho
                 title = itemView.findViewById(R.id.text_category_name);
                 extra = itemView.findViewById(R.id.text_category_count);
                 cover = itemView.findViewById(R.id.img_cover);
-            } else if (viewType == TYPE_CREATE || viewType == TYPE_DOWNLOAD) {
+            } else if (viewType == TYPE_CREATE
+                    || viewType == TYPE_CREATE_SUB
+                    || viewType == TYPE_DOWNLOAD) {
                 title = itemView.findViewById(R.id.text);
                 extra = null;
                 cover = null;
@@ -371,32 +422,35 @@ public class LocalVideoAdapter extends RecyclerView.Adapter<LocalVideoAdapter.Ho
         final CacheCategory category;
         final LocalVideo video;
         final int sectionCount;
+        final String sectionLabel;
 
         private Row(int type, String key, CacheCategory category,
-                    LocalVideo video, int sectionCount) {
+                    LocalVideo video, int sectionCount,
+                    String sectionLabel) {
             this.type = type;
             this.key = key;
             this.category = category;
             this.video = video;
             this.sectionCount = sectionCount;
+            this.sectionLabel = sectionLabel;
         }
 
         static Row special(int type, String key) {
-            return new Row(type, key, null, null, 0);
+            return new Row(type, key, null, null, 0, "");
         }
 
         static Row category(CacheCategory category) {
             return new Row(TYPE_CATEGORY, "category:" + category.id,
-                    category, null, 0);
+                    category, null, 0, "");
         }
 
-        static Row section(String key, int count) {
-            return new Row(TYPE_SECTION, key, null, null, count);
+        static Row section(String key, int count, String label) {
+            return new Row(TYPE_SECTION, key, null, null, count, label);
         }
 
         static Row video(LocalVideo video) {
             return new Row(TYPE_VIDEO, "video:" + video.cacheKey,
-                    null, video, 0);
+                    null, video, 0, "");
         }
 
         String contentSignature() {

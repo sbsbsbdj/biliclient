@@ -3,6 +3,7 @@ package com.RobinNotBad.BiliClient.helper.sql;
 import android.content.ContentValues;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
+import android.database.sqlite.SQLiteException;
 
 import com.RobinNotBad.BiliClient.BiliTerminal;
 import com.RobinNotBad.BiliClient.model.CacheCategory;
@@ -15,6 +16,10 @@ import java.util.Map;
 public final class CacheCategoryStore {
     public static final long UNCLASSIFIED = 0;
     public static final String UNCLASSIFIED_NAME = "未分类";
+    public static final int MOVE_RESULT_INVALID = 0;
+    public static final int MOVE_RESULT_MOVED = 1;
+    public static final int MOVE_RESULT_CYCLE = -1;
+    public static final int MOVE_RESULT_NAME_CONFLICT = -2;
 
     private CacheCategoryStore() {
     }
@@ -24,13 +29,14 @@ public final class CacheCategoryStore {
         SQLiteDatabase database = new CacheCategorySqlHelper(
                 BiliTerminal.context).getReadableDatabase();
         Cursor cursor = database.rawQuery(
-                "select id,name,cover from cache_category " +
+                "select id,name,cover,parent_id from cache_category " +
                         "order by sort_order,id", null);
         try {
             while (cursor.moveToNext()) {
                 CacheCategory category = new CacheCategory(
                         cursor.getLong(0), cursor.getString(1));
                 category.cover = cursor.getString(2);
+                category.parentId = cursor.getLong(3);
                 categories.add(category);
             }
         } finally {
@@ -46,13 +52,15 @@ public final class CacheCategoryStore {
         SQLiteDatabase database = new CacheCategorySqlHelper(
                 BiliTerminal.context).getReadableDatabase();
         Cursor cursor = database.rawQuery(
-                "select id,name,cover from cache_category where id=? limit 1",
+                "select id,name,cover,parent_id from cache_category " +
+                        "where id=? limit 1",
                 new String[]{String.valueOf(categoryId)});
         try {
             if (!cursor.moveToFirst()) return null;
             CacheCategory category = new CacheCategory(
                     cursor.getLong(0), cursor.getString(1));
             category.cover = cursor.getString(2);
+            category.parentId = cursor.getLong(3);
             return category;
         } finally {
             cursor.close();
@@ -61,6 +69,10 @@ public final class CacheCategoryStore {
     }
 
     public static long createCategory(String name) {
+        return createCategory(name, 0);
+    }
+
+    public static long createCategory(String name, long parentId) {
         String cleanName = validateName(name);
         SQLiteDatabase database = new CacheCategorySqlHelper(
                 BiliTerminal.context).getWritableDatabase();
@@ -68,7 +80,9 @@ public final class CacheCategoryStore {
             ContentValues values = new ContentValues();
             values.put("name", cleanName);
             values.put("cover", "");
-            values.put("sort_order", nextCategorySortOrder(database));
+            values.put("parent_id", parentId);
+            values.put("sort_order",
+                    nextCategorySortOrder(database, parentId));
             values.put("created_at", System.currentTimeMillis());
             return database.insertOrThrow("cache_category", null, values);
         } finally {
@@ -95,10 +109,20 @@ public final class CacheCategoryStore {
                 BiliTerminal.context).getWritableDatabase();
         database.beginTransaction();
         try {
-            database.delete("cache_video_category", "category_id=?",
-                    new String[]{String.valueOf(categoryId)});
-            database.delete("cache_category", "id=?",
-                    new String[]{String.valueOf(categoryId)});
+            ArrayList<Long> ids = collectCategoryTree(database, categoryId);
+            if (!ids.isEmpty()) {
+                StringBuilder placeholders = new StringBuilder();
+                String[] args = new String[ids.size()];
+                for (int i = 0; i < ids.size(); i++) {
+                    if (i > 0) placeholders.append(',');
+                    placeholders.append('?');
+                    args[i] = String.valueOf(ids.get(i));
+                }
+                database.delete("cache_video_category",
+                        "category_id in (" + placeholders + ")", args);
+                database.delete("cache_category",
+                        "id in (" + placeholders + ")", args);
+            }
             database.setTransactionSuccessful();
         } finally {
             database.endTransaction();
@@ -119,26 +143,6 @@ public final class CacheCategoryStore {
             database.insertWithOnConflict("cache_video_category", null,
                     relation, SQLiteDatabase.CONFLICT_REPLACE);
 
-            if (categoryId != UNCLASSIFIED) {
-                Cursor cursor = database.rawQuery(
-                        "select cover from cache_category where id=? limit 1",
-                        new String[]{String.valueOf(categoryId)});
-                boolean needsCover = true;
-                try {
-                    if (cursor.moveToFirst()) {
-                        String current = cursor.getString(0);
-                        needsCover = current == null || current.isEmpty();
-                    }
-                } finally {
-                    cursor.close();
-                }
-                if (needsCover && cover != null && !cover.isEmpty()) {
-                    ContentValues category = new ContentValues();
-                    category.put("cover", cover);
-                    database.update("cache_category", category, "id=?",
-                            new String[]{String.valueOf(categoryId)});
-                }
-            }
             database.setTransactionSuccessful();
         } finally {
             database.endTransaction();
@@ -224,6 +228,60 @@ public final class CacheCategoryStore {
         }
     }
 
+    public static int moveCategory(long categoryId, long parentId) {
+        if (categoryId <= 0 || parentId < 0) return MOVE_RESULT_INVALID;
+        SQLiteDatabase database = new CacheCategorySqlHelper(
+                BiliTerminal.context).getWritableDatabase();
+        database.beginTransaction();
+        int result;
+        try {
+            String categoryName = getCategoryName(database, categoryId);
+            if (categoryName == null) {
+                result = MOVE_RESULT_INVALID;
+                return result;
+            }
+            if (parentId == categoryId) {
+                result = MOVE_RESULT_CYCLE;
+                return result;
+            }
+            if (parentId != 0) {
+                if (!categoryExists(database, parentId)) {
+                    result = MOVE_RESULT_INVALID;
+                    return result;
+                }
+                ArrayList<Long> descendants =
+                        collectCategoryTree(database, categoryId);
+                if (descendants.contains(parentId)) {
+                    result = MOVE_RESULT_CYCLE;
+                    return result;
+                }
+            }
+            if (hasSameNameSibling(database, categoryId, parentId,
+                    categoryName)) {
+                result = MOVE_RESULT_NAME_CONFLICT;
+                return result;
+            }
+            ContentValues values = new ContentValues();
+            values.put("parent_id", parentId);
+            values.put("sort_order",
+                    nextCategorySortOrder(database, parentId));
+            int updated = database.update("cache_category", values, "id=?",
+                    new String[]{String.valueOf(categoryId)});
+            if (updated <= 0) {
+                result = MOVE_RESULT_INVALID;
+                return result;
+            }
+            database.setTransactionSuccessful();
+            result = MOVE_RESULT_MOVED;
+        } catch (SQLiteException ignored) {
+            result = MOVE_RESULT_NAME_CONFLICT;
+        } finally {
+            database.endTransaction();
+            database.close();
+        }
+        return result;
+    }
+
     public static void reorderVideos(long categoryId, List<String> itemKeys) {
         if (itemKeys == null || itemKeys.isEmpty()) return;
         SQLiteDatabase database = new CacheCategorySqlHelper(
@@ -254,15 +312,78 @@ public final class CacheCategoryStore {
         }
     }
 
-    private static int nextCategorySortOrder(SQLiteDatabase database) {
+    private static int nextCategorySortOrder(SQLiteDatabase database,
+                                              long parentId) {
         Cursor cursor = database.rawQuery(
-                "select coalesce(max(sort_order),-1)+1 from cache_category",
-                null);
+                "select coalesce(max(sort_order),-1)+1 from cache_category " +
+                        "where parent_id=?",
+                new String[]{String.valueOf(parentId)});
         try {
             return cursor.moveToFirst() ? cursor.getInt(0) : 0;
         } finally {
             cursor.close();
         }
+    }
+
+    private static String getCategoryName(SQLiteDatabase database,
+                                          long categoryId) {
+        Cursor cursor = database.rawQuery(
+                "select name from cache_category where id=? limit 1",
+                new String[]{String.valueOf(categoryId)});
+        try {
+            return cursor.moveToFirst() ? cursor.getString(0) : null;
+        } finally {
+            cursor.close();
+        }
+    }
+
+    private static boolean categoryExists(SQLiteDatabase database,
+                                          long categoryId) {
+        Cursor cursor = database.rawQuery(
+                "select 1 from cache_category where id=? limit 1",
+                new String[]{String.valueOf(categoryId)});
+        try {
+            return cursor.moveToFirst();
+        } finally {
+            cursor.close();
+        }
+    }
+
+    private static boolean hasSameNameSibling(SQLiteDatabase database,
+                                              long categoryId,
+                                              long parentId,
+                                              String name) {
+        Cursor cursor = database.rawQuery(
+                "select 1 from cache_category " +
+                        "where parent_id=? and name=? and id<>? limit 1",
+                new String[]{String.valueOf(parentId), name,
+                        String.valueOf(categoryId)});
+        try {
+            return cursor.moveToFirst();
+        } finally {
+            cursor.close();
+        }
+    }
+
+    private static ArrayList<Long> collectCategoryTree(SQLiteDatabase database,
+                                                       long rootId) {
+        ArrayList<Long> result = new ArrayList<>();
+        ArrayList<Long> queue = new ArrayList<>();
+        queue.add(rootId);
+        for (int i = 0; i < queue.size(); i++) {
+            long id = queue.get(i);
+            if (result.contains(id)) continue;
+            result.add(id);
+            Cursor cursor = database.rawQuery(
+                    "select id from cache_category where parent_id=?",
+                    new String[]{String.valueOf(id)});
+            try {
+                while (cursor.moveToNext()) queue.add(cursor.getLong(0));
+            } finally {
+                cursor.close();
+            }
+        }
+        return result;
     }
 
     private static int nextVideoSortOrder(SQLiteDatabase database,
