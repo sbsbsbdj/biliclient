@@ -11,6 +11,7 @@ import com.RobinNotBad.BiliClient.R;
 import com.RobinNotBad.BiliClient.activity.base.InstanceActivity;
 import com.RobinNotBad.BiliClient.activity.settings.login.LoginActivity;
 import com.RobinNotBad.BiliClient.activity.settings.login.SpecialLoginActivity;
+import com.RobinNotBad.BiliClient.activity.video.local.LegacyCacheRepairActivity;
 import com.RobinNotBad.BiliClient.util.CenterThreadPool;
 import com.RobinNotBad.BiliClient.util.MsgUtil;
 import com.RobinNotBad.BiliClient.util.SharedPreferencesUtil;
@@ -145,6 +146,13 @@ public class SettingMainActivity extends InstanceActivity {
                 intent.setClass(this, AnnouncementsActivity.class);
                 startActivity(intent);
             });
+
+            // 补全旧缓存上报信息
+            MaterialCardView legacyCacheRepair =
+                    findViewById(R.id.legacy_cache_repair);
+            legacyCacheRepair.setOnClickListener(view ->
+                    startActivity(new Intent(this,
+                            LegacyCacheRepairActivity.class)));
 
             //清除教程进度
             MaterialCardView refreshTutorial = findViewById(R.id.refresh_tutorial);

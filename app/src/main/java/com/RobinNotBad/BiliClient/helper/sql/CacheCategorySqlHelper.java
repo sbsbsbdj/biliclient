@@ -8,7 +8,7 @@ import androidx.annotation.Nullable;
 
 public class CacheCategorySqlHelper extends SQLiteOpenHelper {
     public CacheCategorySqlHelper(@Nullable Context context) {
-        super(context, "cache_category.db", null, 2);
+        super(context, "cache_category.db", null, 3);
     }
 
     @Override
@@ -17,11 +17,13 @@ public class CacheCategorySqlHelper extends SQLiteOpenHelper {
                 "id INTEGER primary key autoincrement," +
                 "name TEXT NOT NULL," +
                 "cover TEXT NOT NULL DEFAULT ''," +
+                "sort_order INTEGER NOT NULL DEFAULT 0," +
                 "created_at BIGINT NOT NULL)");
         db.execSQL("create unique index cache_category_name on cache_category(name)");
         db.execSQL("create table cache_video_category(" +
                 "item_key TEXT primary key," +
                 "category_id INTEGER," +
+                "sort_order INTEGER NOT NULL DEFAULT 0," +
                 "updated_at BIGINT NOT NULL)");
         db.execSQL("create index cache_video_category_category " +
                 "on cache_video_category(category_id)");
@@ -35,6 +37,13 @@ public class CacheCategorySqlHelper extends SQLiteOpenHelper {
             db.execSQL("drop table if exists cache_video_category");
             db.execSQL("drop table if exists cache_category");
             onCreate(db);
+        } else if (oldVersion < 3) {
+            db.execSQL("alter table cache_category add column " +
+                    "sort_order INTEGER NOT NULL DEFAULT 0");
+            db.execSQL("alter table cache_video_category add column " +
+                    "sort_order INTEGER NOT NULL DEFAULT 0");
+            db.execSQL("update cache_category set sort_order=id");
+            db.execSQL("update cache_video_category set sort_order=rowid");
         }
     }
 }

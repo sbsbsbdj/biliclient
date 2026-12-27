@@ -8,6 +8,9 @@ import android.widget.EditText;
 import android.widget.TextView;
 
 import androidx.appcompat.app.AlertDialog;
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+import androidx.recyclerview.widget.ItemTouchHelper;
 import androidx.recyclerview.widget.RecyclerView;
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
 
@@ -25,6 +28,7 @@ import com.RobinNotBad.BiliClient.util.MsgUtil;
 
 import java.io.File;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -35,6 +39,7 @@ public class LocalListActivity extends InstanceActivity {
     private SwipeRefreshLayout swipeRefreshLayout;
     private RecyclerView recyclerView;
     private LocalVideoAdapter adapter;
+    private ItemTouchHelper itemTouchHelper;
     private TextView emptyTip;
     private long categoryId;
     private String categoryName;
@@ -43,6 +48,8 @@ public class LocalListActivity extends InstanceActivity {
     private boolean started;
     private String pendingVideoKey;
     private long pendingVideoTimestamp;
+    private long pendingCategoryId = -1;
+    private long pendingCategoryTimestamp;
 
     @SuppressLint("MissingInflatedId")
     @Override
@@ -117,6 +124,19 @@ public class LocalListActivity extends InstanceActivity {
                     visible.add(video);
                 }
             }
+            Map<String, Integer> videoOrder =
+                    CacheCategoryStore.getVideoOrder(categoryId);
+            Collections.sort(visible, (left, right) -> {
+                Integer leftOrder = videoOrder.get(left.cacheKey);
+                Integer rightOrder = videoOrder.get(right.cacheKey);
+                if (leftOrder != null || rightOrder != null) {
+                    if (leftOrder == null) return 1;
+                    if (rightOrder == null) return -1;
+                    if (!leftOrder.equals(rightOrder))
+                        return leftOrder < rightOrder ? -1 : 1;
+                }
+                return left.title.compareToIgnoreCase(right.title);
+            });
             runOnUiThread(() -> showData(loadedCategories, visible));
         });
     }
@@ -133,15 +153,14 @@ public class LocalListActivity extends InstanceActivity {
                     categoryId != CacheCategoryStore.UNCLASSIFIED);
             adapter.setOnPrimaryActionListener(this::onPrimaryCreateClick);
             adapter.setOnCategoryClickListener(this::openCategory);
-            adapter.setOnCategoryLongClickListener(this::showCategoryActions);
-            adapter.setOnVideoLongClickListener(this::handleVideoLongPress);
             adapter.setOnDownloadClickListener(view ->
                     startActivity(new Intent(this, DownloadListActivity.class)));
-            adapter.setOnRepairClickListener(view ->
-                    startActivity(new Intent(this,
-                            LegacyCacheRepairActivity.class)));
             recyclerView.setLayoutManager(getLayoutManager());
             recyclerView.setAdapter(adapter);
+            itemTouchHelper = new ItemTouchHelper(new DragCallback());
+            itemTouchHelper.attachToRecyclerView(recyclerView);
+            adapter.setOnDragStartListener(holder ->
+                    itemTouchHelper.startDrag(holder));
         }
         adapter.submitData(new ArrayList<>(categories), new ArrayList<>(visibleVideos));
         swipeRefreshLayout.setRefreshing(false);
@@ -207,12 +226,13 @@ public class LocalListActivity extends InstanceActivity {
         });
     }
 
-    private void handleVideoLongPress(LocalVideo video) {
+    private void handleVideoLongPressRelease(LocalVideo video) {
         long now = System.currentTimeMillis();
         if (video.cacheKey.equals(pendingVideoKey)
                 && now - pendingVideoTimestamp <= DOUBLE_LONG_PRESS_TIMEOUT) {
             pendingVideoKey = null;
             pendingVideoTimestamp = 0;
+            pendingCategoryId = -1;
             if (categoryId == CacheCategoryStore.UNCLASSIFIED)
                 deleteVideo(video);
             else
@@ -222,8 +242,56 @@ public class LocalListActivity extends InstanceActivity {
 
         pendingVideoKey = video.cacheKey;
         pendingVideoTimestamp = now;
+        pendingCategoryId = -1;
         MsgUtil.showMsg(categoryId == CacheCategoryStore.UNCLASSIFIED
-                ? "再次长按删除" : "再次长按移出分类");
+                ? "再次长按删除；拖动可排序" : "再次长按移出；拖动可排序");
+    }
+
+    private void handleCategoryLongPressRelease(CacheCategory category) {
+        long now = System.currentTimeMillis();
+        if (category.id == pendingCategoryId
+                && now - pendingCategoryTimestamp
+                <= DOUBLE_LONG_PRESS_TIMEOUT) {
+            pendingCategoryId = -1;
+            pendingCategoryTimestamp = 0;
+            pendingVideoKey = null;
+            showCategoryActions(category);
+            return;
+        }
+        pendingCategoryId = category.id;
+        pendingCategoryTimestamp = now;
+        pendingVideoKey = null;
+        MsgUtil.showMsg("再次长按管理分类；拖动可排序");
+    }
+
+    private void clearPendingLongPress() {
+        pendingVideoKey = null;
+        pendingVideoTimestamp = 0;
+        pendingCategoryId = -1;
+        pendingCategoryTimestamp = 0;
+    }
+
+    private void persistCurrentOrder() {
+        ArrayList<CacheCategory> orderedCategories =
+                adapter.getOrderedCategories();
+        ArrayList<LocalVideo> orderedVideos = adapter.getOrderedVideos();
+        categories.clear();
+        categories.addAll(orderedCategories);
+        visibleVideos.clear();
+        visibleVideos.addAll(orderedVideos);
+        CenterThreadPool.run(() -> {
+            if (categoryId == CacheCategoryStore.UNCLASSIFIED) {
+                ArrayList<Long> categoryIds = new ArrayList<>();
+                for (CacheCategory category : orderedCategories)
+                    categoryIds.add(category.id);
+                CacheCategoryStore.reorderCategories(categoryIds);
+            }
+            ArrayList<String> videoKeys = new ArrayList<>();
+            for (LocalVideo video : orderedVideos)
+                videoKeys.add(video.cacheKey);
+            CacheCategoryStore.reorderVideos(categoryId, videoKeys);
+        });
+        MsgUtil.showMsg("顺序已保存");
     }
 
     private void removeVideoFromCategory(LocalVideo video) {
@@ -299,5 +367,94 @@ public class LocalListActivity extends InstanceActivity {
 
     private interface NameCallback {
         void onName(String name);
+    }
+
+    private class DragCallback extends ItemTouchHelper.Callback {
+        private CacheCategory draggingCategory;
+        private LocalVideo draggingVideo;
+        private boolean moved;
+
+        @Override
+        public int getMovementFlags(@NonNull RecyclerView recyclerView,
+                                    @NonNull RecyclerView.ViewHolder viewHolder) {
+            int position = viewHolder.getAdapterPosition();
+            if (adapter == null || !adapter.isMovablePosition(position))
+                return makeMovementFlags(0, 0);
+            return makeMovementFlags(ItemTouchHelper.UP
+                    | ItemTouchHelper.DOWN, 0);
+        }
+
+        @Override
+        public boolean canDropOver(@NonNull RecyclerView recyclerView,
+                                   @NonNull RecyclerView.ViewHolder current,
+                                   @NonNull RecyclerView.ViewHolder target) {
+            return adapter != null && adapter.canMoveBetween(
+                    current.getAdapterPosition(), target.getAdapterPosition());
+        }
+
+        @Override
+        public boolean onMove(@NonNull RecyclerView recyclerView,
+                              @NonNull RecyclerView.ViewHolder viewHolder,
+                              @NonNull RecyclerView.ViewHolder target) {
+            int from = viewHolder.getAdapterPosition();
+            int to = target.getAdapterPosition();
+            if (adapter == null || !adapter.canMoveBetween(from, to))
+                return false;
+            adapter.moveRow(from, to);
+            if (!moved) {
+                moved = true;
+                clearPendingLongPress();
+            }
+            return true;
+        }
+
+        @Override
+        public void onSwiped(@NonNull RecyclerView.ViewHolder viewHolder,
+                             int direction) {
+        }
+
+        @Override
+        public boolean isLongPressDragEnabled() {
+            return false;
+        }
+
+        @Override
+        public boolean isItemViewSwipeEnabled() {
+            return false;
+        }
+
+        @Override
+        public void onSelectedChanged(@Nullable RecyclerView.ViewHolder holder,
+                                      int actionState) {
+            if (holder != null
+                    && actionState == ItemTouchHelper.ACTION_STATE_DRAG
+                    && adapter != null) {
+                int position = holder.getAdapterPosition();
+                draggingCategory = adapter.getCategoryAt(position);
+                draggingVideo = adapter.getVideoAt(position);
+                moved = false;
+            }
+            super.onSelectedChanged(holder, actionState);
+        }
+
+        @Override
+        public void clearView(@NonNull RecyclerView recyclerView,
+                              @NonNull RecyclerView.ViewHolder viewHolder) {
+            super.clearView(recyclerView, viewHolder);
+            CacheCategory category = draggingCategory;
+            LocalVideo video = draggingVideo;
+            boolean wasMoved = moved;
+            draggingCategory = null;
+            draggingVideo = null;
+            moved = false;
+            if (wasMoved) {
+                clearPendingLongPress();
+                persistCurrentOrder();
+            } else if (category != null) {
+                handleCategoryLongPressRelease(category);
+            } else if (video != null) {
+                handleVideoLongPressRelease(video);
+            }
+        }
     }
 }
