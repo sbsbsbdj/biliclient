@@ -16,6 +16,7 @@ import com.RobinNotBad.BiliClient.model.DownloadSection;
 import com.RobinNotBad.BiliClient.service.DownloadService;
 import com.RobinNotBad.BiliClient.util.CenterThreadPool;
 import com.RobinNotBad.BiliClient.util.FileUtil;
+import com.RobinNotBad.BiliClient.util.LocalCacheScanner;
 import com.RobinNotBad.BiliClient.util.MsgUtil;
 
 import java.io.File;
@@ -181,6 +182,7 @@ public class DownloadListActivity extends RefreshListActivity {
                                         File folder = delete.getPath();
                                         if (folder != null && folder.exists())
                                             FileUtil.deleteFolder(folder);
+                                        LocalCacheScanner.invalidateFiles();
                                         DownloadService.deleteSection(delete.id);
                                     }
 

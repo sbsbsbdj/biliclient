@@ -127,13 +127,16 @@ public class AppInfoApi {
             int version = context.getPackageManager().getPackageInfo(context.getPackageName(), 0).versionCode;
             if (latest > version) {
                 MsgUtil.showMsg(debug_ver ? "发现新的测试版！" : "发现新版本！");
-                context.startActivity(new Intent(context, UpdateInfoActivity.class)
+                Intent updateIntent = new Intent(context, UpdateInfoActivity.class)
                         .putExtra("versionName", version_name)
                         .putExtra("versionCode", latest)
                         .putExtra("updateLog", update_log)
                         .putExtra("ctime", ctime)
                         .putExtra("isRelease", is_release)
-                        .putExtra("canDownload", can_download));
+                        .putExtra("canDownload", can_download);
+                if (!(context instanceof android.app.Activity))
+                    updateIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                context.startActivity(updateIntent);
                 return;
             } else if (need_toast && !(realIsDebug && !debug_ver)) {
                 MsgUtil.showMsg(debug_ver ? "没有新的测试版了！" : "当前是最新版本！");

@@ -12,6 +12,7 @@ import com.RobinNotBad.BiliClient.activity.base.BaseActivity;
 import com.RobinNotBad.BiliClient.api.AppInfoApi;
 import com.RobinNotBad.BiliClient.util.CenterThreadPool;
 import com.RobinNotBad.BiliClient.util.FileUtil;
+import com.RobinNotBad.BiliClient.util.LocalCacheScanner;
 import com.RobinNotBad.BiliClient.util.MsgUtil;
 import com.RobinNotBad.BiliClient.util.NetWorkUtil;
 
@@ -218,7 +219,10 @@ public class DownloadActivity extends BaseActivity {
     protected void onDestroy() {
         timer.cancel();
         if (!finish) {
-            if (type != 0 && downPath != null) FileUtil.deleteFolder(downPath);
+            if (type != 0 && downPath != null) {
+                FileUtil.deleteFolder(downPath);
+                LocalCacheScanner.invalidateFiles();
+            }
             else if (downFile != null) downFile.delete();
         }
         super.onDestroy();

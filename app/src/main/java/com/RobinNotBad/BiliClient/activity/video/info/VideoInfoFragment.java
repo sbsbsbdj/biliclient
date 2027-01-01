@@ -63,6 +63,7 @@ import com.RobinNotBad.BiliClient.ui.widget.recycler.CustomLinearManager;
 import com.RobinNotBad.BiliClient.util.CenterThreadPool;
 import com.RobinNotBad.BiliClient.util.FileUtil;
 import com.RobinNotBad.BiliClient.util.GlideUtil;
+import com.RobinNotBad.BiliClient.util.LocalCacheScanner;
 import com.RobinNotBad.BiliClient.util.Logu;
 import com.RobinNotBad.BiliClient.util.MsgUtil;
 import com.RobinNotBad.BiliClient.util.SharedPreferencesUtil;
@@ -678,6 +679,7 @@ public class VideoInfoFragment extends BaseFragment {
                             if (!downPath.exists()) {
                                 CacheCategoryStore.removeVideo(downPath.getName());
                                 LocalPlaybackStore.deleteCacheProgress(downPath.getName());
+                                LocalCacheScanner.invalidateFiles();
                             }
                             MsgUtil.showMsg(downPath.exists()
                                     ? "视频文件删除失败" : "已清除此视频的缓存文件");

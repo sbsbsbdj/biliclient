@@ -7,6 +7,7 @@ import android.database.sqlite.SQLiteException;
 
 import com.RobinNotBad.BiliClient.BiliTerminal;
 import com.RobinNotBad.BiliClient.model.CacheCategory;
+import com.RobinNotBad.BiliClient.util.LocalCacheScanner;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -21,13 +22,24 @@ public final class CacheCategoryStore {
     public static final int MOVE_RESULT_CYCLE = -1;
     public static final int MOVE_RESULT_NAME_CONFLICT = -2;
 
+    private static volatile CacheCategorySqlHelper helper;
+
     private CacheCategoryStore() {
+    }
+
+    private static CacheCategorySqlHelper getHelper() {
+        if (helper == null) {
+            synchronized (CacheCategoryStore.class) {
+                if (helper == null)
+                    helper = new CacheCategorySqlHelper(BiliTerminal.context);
+            }
+        }
+        return helper;
     }
 
     public static ArrayList<CacheCategory> getCategories() {
         ArrayList<CacheCategory> categories = new ArrayList<>();
-        SQLiteDatabase database = new CacheCategorySqlHelper(
-                BiliTerminal.context).getReadableDatabase();
+        SQLiteDatabase database = getHelper().getReadableDatabase();
         Cursor cursor = database.rawQuery(
                 "select id,name,cover,parent_id,sort_order " +
                         "from cache_category " +
@@ -43,7 +55,6 @@ public final class CacheCategoryStore {
             }
         } finally {
             cursor.close();
-            database.close();
         }
         return categories;
     }
@@ -51,8 +62,7 @@ public final class CacheCategoryStore {
     public static CacheCategory getCategory(long categoryId) {
         if (categoryId == UNCLASSIFIED)
             return new CacheCategory(UNCLASSIFIED, UNCLASSIFIED_NAME);
-        SQLiteDatabase database = new CacheCategorySqlHelper(
-                BiliTerminal.context).getReadableDatabase();
+        SQLiteDatabase database = getHelper().getReadableDatabase();
         Cursor cursor = database.rawQuery(
                 "select id,name,cover,parent_id,sort_order " +
                         "from cache_category " +
@@ -68,7 +78,6 @@ public final class CacheCategoryStore {
             return category;
         } finally {
             cursor.close();
-            database.close();
         }
     }
 
@@ -80,8 +89,7 @@ public final class CacheCategoryStore {
         String cleanName = validateName(name);
         if (parentId < 0)
             throw new IllegalArgumentException("父分类不存在");
-        SQLiteDatabase database = new CacheCategorySqlHelper(
-                BiliTerminal.context).getWritableDatabase();
+        SQLiteDatabase database = getHelper().getWritableDatabase();
         try {
             if (parentId > 0 && !categoryExists(database, parentId))
                 throw new IllegalArgumentException("父分类不存在");
@@ -93,29 +101,29 @@ public final class CacheCategoryStore {
                     ? nextCategorySortOrder(database, 0)
                     : nextCombinedSortOrder(database, parentId));
             values.put("created_at", System.currentTimeMillis());
-            return database.insertOrThrow("cache_category", null, values);
+            long categoryId = database.insertOrThrow("cache_category", null, values);
+            LocalCacheScanner.invalidateMetadata();
+            return categoryId;
         } finally {
-            database.close();
         }
     }
 
     public static void renameCategory(long categoryId, String name) {
         String cleanName = validateName(name);
-        SQLiteDatabase database = new CacheCategorySqlHelper(
-                BiliTerminal.context).getWritableDatabase();
+        SQLiteDatabase database = getHelper().getWritableDatabase();
         try {
             ContentValues values = new ContentValues();
             values.put("name", cleanName);
-            database.update("cache_category", values, "id=?",
+            int updated = database.update("cache_category", values, "id=?",
                     new String[]{String.valueOf(categoryId)});
+            if (updated > 0)
+                LocalCacheScanner.invalidateMetadata();
         } finally {
-            database.close();
         }
     }
 
     public static void deleteCategory(long categoryId) {
-        SQLiteDatabase database = new CacheCategorySqlHelper(
-                BiliTerminal.context).getWritableDatabase();
+        SQLiteDatabase database = getHelper().getWritableDatabase();
         database.beginTransaction();
         try {
             ArrayList<Long> ids = collectCategoryTree(database, categoryId);
@@ -131,17 +139,16 @@ public final class CacheCategoryStore {
                         "category_id in (" + placeholders + ")", args);
                 database.delete("cache_category",
                         "id in (" + placeholders + ")", args);
+                database.setTransactionSuccessful();
             }
-            database.setTransactionSuccessful();
         } finally {
             database.endTransaction();
-            database.close();
         }
+        LocalCacheScanner.invalidateMetadata();
     }
 
     public static void assignVideo(String itemKey, long categoryId, String cover) {
-        SQLiteDatabase database = new CacheCategorySqlHelper(
-                BiliTerminal.context).getWritableDatabase();
+        SQLiteDatabase database = getHelper().getWritableDatabase();
         database.beginTransaction();
         try {
             int sortOrder = categoryId == 0
@@ -158,38 +165,32 @@ public final class CacheCategoryStore {
             database.setTransactionSuccessful();
         } finally {
             database.endTransaction();
-            database.close();
         }
+        LocalCacheScanner.invalidateMetadata();
     }
 
     public static void removeVideo(String itemKey) {
-        SQLiteDatabase database = new CacheCategorySqlHelper(
-                BiliTerminal.context).getWritableDatabase();
-        try {
-            database.delete("cache_video_category", "item_key=?",
-                    new String[]{itemKey});
-        } finally {
-            database.close();
-        }
+        SQLiteDatabase database = getHelper().getWritableDatabase();
+        int deleted = database.delete("cache_video_category", "item_key=?",
+                new String[]{itemKey});
+        if (deleted > 0)
+            LocalCacheScanner.invalidateMetadata();
     }
 
     public static void updateCover(long categoryId, String cover) {
-        SQLiteDatabase database = new CacheCategorySqlHelper(
-                BiliTerminal.context).getWritableDatabase();
+        SQLiteDatabase database = getHelper().getWritableDatabase();
         try {
             ContentValues values = new ContentValues();
             values.put("cover", cover == null ? "" : cover);
             database.update("cache_category", values, "id=?",
                     new String[]{String.valueOf(categoryId)});
         } finally {
-            database.close();
         }
     }
 
     public static Map<String, Long> getAssignments() {
         HashMap<String, Long> assignments = new HashMap<>();
-        SQLiteDatabase database = new CacheCategorySqlHelper(
-                BiliTerminal.context).getReadableDatabase();
+        SQLiteDatabase database = getHelper().getReadableDatabase();
         Cursor cursor = database.rawQuery(
                 "select item_key,category_id from cache_video_category where category_id is not null",
                 null);
@@ -198,15 +199,13 @@ public final class CacheCategoryStore {
                 assignments.put(cursor.getString(0), cursor.getLong(1));
         } finally {
             cursor.close();
-            database.close();
         }
         return assignments;
     }
 
     public static Map<String, Integer> getVideoOrder(long categoryId) {
         HashMap<String, Integer> order = new HashMap<>();
-        SQLiteDatabase database = new CacheCategorySqlHelper(
-                BiliTerminal.context).getReadableDatabase();
+        SQLiteDatabase database = getHelper().getReadableDatabase();
         Cursor cursor = database.rawQuery(
                 "select item_key,sort_order from cache_video_category " +
                         "where category_id=?",
@@ -216,15 +215,36 @@ public final class CacheCategoryStore {
                 order.put(cursor.getString(0), cursor.getInt(1));
         } finally {
             cursor.close();
-            database.close();
         }
         return order;
     }
 
+    public static Map<Long, Map<String, Integer>> getVideoOrders() {
+        HashMap<Long, Map<String, Integer>> result = new HashMap<>();
+        SQLiteDatabase database = getHelper().getReadableDatabase();
+        Cursor cursor = database.rawQuery(
+                "select category_id,item_key,sort_order " +
+                        "from cache_video_category where category_id is not null",
+                null);
+        try {
+            while (cursor.moveToNext()) {
+                long categoryId = cursor.getLong(0);
+                Map<String, Integer> order = result.get(categoryId);
+                if (order == null) {
+                    order = new HashMap<>();
+                    result.put(categoryId, order);
+                }
+                order.put(cursor.getString(1), cursor.getInt(2));
+            }
+        } finally {
+            cursor.close();
+        }
+        return result;
+    }
+
     public static void reorderCategories(List<Long> ids) {
         if (ids == null || ids.isEmpty()) return;
-        SQLiteDatabase database = new CacheCategorySqlHelper(
-                BiliTerminal.context).getWritableDatabase();
+        SQLiteDatabase database = getHelper().getWritableDatabase();
         database.beginTransaction();
         try {
             ContentValues values = new ContentValues();
@@ -236,14 +256,13 @@ public final class CacheCategoryStore {
             database.setTransactionSuccessful();
         } finally {
             database.endTransaction();
-            database.close();
         }
+        LocalCacheScanner.invalidateMetadata();
     }
 
     public static int moveCategory(long categoryId, long parentId) {
         if (categoryId <= 0 || parentId < 0) return MOVE_RESULT_INVALID;
-        SQLiteDatabase database = new CacheCategorySqlHelper(
-                BiliTerminal.context).getWritableDatabase();
+        SQLiteDatabase database = getHelper().getWritableDatabase();
         database.beginTransaction();
         int result;
         try {
@@ -290,8 +309,9 @@ public final class CacheCategoryStore {
             result = MOVE_RESULT_NAME_CONFLICT;
         } finally {
             database.endTransaction();
-            database.close();
         }
+        if (result == MOVE_RESULT_MOVED)
+            LocalCacheScanner.invalidateMetadata();
         return result;
     }
 
@@ -299,8 +319,7 @@ public final class CacheCategoryStore {
                                     List<String> rowKeys) {
         if (containerId <= 0 || rowKeys == null || rowKeys.isEmpty())
             return;
-        SQLiteDatabase database = new CacheCategorySqlHelper(
-                BiliTerminal.context).getWritableDatabase();
+        SQLiteDatabase database = getHelper().getWritableDatabase();
         database.beginTransaction();
         try {
             for (int i = 0; i < rowKeys.size(); i++) {
@@ -342,14 +361,13 @@ public final class CacheCategoryStore {
             database.setTransactionSuccessful();
         } finally {
             database.endTransaction();
-            database.close();
         }
+        LocalCacheScanner.invalidateMetadata();
     }
 
     public static void reorderVideos(long categoryId, List<String> itemKeys) {
         if (itemKeys == null || itemKeys.isEmpty()) return;
-        SQLiteDatabase database = new CacheCategorySqlHelper(
-                BiliTerminal.context).getWritableDatabase();
+        SQLiteDatabase database = getHelper().getWritableDatabase();
         database.beginTransaction();
         try {
             for (int i = 0; i < itemKeys.size(); i++) {
@@ -372,8 +390,8 @@ public final class CacheCategoryStore {
             database.setTransactionSuccessful();
         } finally {
             database.endTransaction();
-            database.close();
         }
+        LocalCacheScanner.invalidateMetadata();
     }
 
     private static int nextCategorySortOrder(SQLiteDatabase database,

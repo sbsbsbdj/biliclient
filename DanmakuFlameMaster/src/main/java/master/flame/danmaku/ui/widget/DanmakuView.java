@@ -168,7 +168,8 @@ public class DanmakuView extends View implements IDanmakuView, IDanmakuViewContr
             HandlerThread handlerThread = this.mHandlerThread;
             mHandlerThread = null;
             try {
-                handlerThread.join();
+                // 不让弹幕线程退出无限期占用调用线程（主线程）；配合 DrawHandler 的可中断睡眠。
+                handlerThread.join(1500);
             } catch (InterruptedException e) {
                 e.printStackTrace();
             }

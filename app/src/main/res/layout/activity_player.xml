@@ -315,6 +315,17 @@
                         android:visibility="gone" />
 
                     <ImageButton
+                        android:id="@+id/background_audio_btn"
+                        android:layout_width="28dp"
+                        android:layout_height="28dp"
+                        android:adjustViewBounds="true"
+                        android:background="?android:attr/selectableItemBackground"
+                        android:contentDescription="@string/desc_background_play"
+                        android:scaleType="fitXY"
+                        android:src="@mipmap/icon_background_audio"
+                        android:visibility="gone" />
+
+                    <ImageButton
                         android:id="@+id/auto_next_btn"
                         android:layout_width="28dp"
                         android:layout_height="28dp"

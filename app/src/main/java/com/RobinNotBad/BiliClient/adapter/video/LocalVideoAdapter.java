@@ -23,16 +23,17 @@ import androidx.annotation.NonNull;
 import androidx.recyclerview.widget.DiffUtil;
 import androidx.recyclerview.widget.RecyclerView;
 
-import com.RobinNotBad.BiliClient.BiliTerminal;
 import com.RobinNotBad.BiliClient.R;
 import com.RobinNotBad.BiliClient.activity.video.local.LocalPageChooseActivity;
 import com.RobinNotBad.BiliClient.api.PlayerApi;
 import com.RobinNotBad.BiliClient.helper.sql.LocalPlaybackStore;
 import com.RobinNotBad.BiliClient.model.CacheCategory;
 import com.RobinNotBad.BiliClient.model.LocalEpisode;
+import com.RobinNotBad.BiliClient.model.LocalPlaybackProgress;
 import com.RobinNotBad.BiliClient.model.LocalVideo;
 import com.RobinNotBad.BiliClient.model.PlayerData;
 import com.RobinNotBad.BiliClient.util.GlideUtil;
+import com.RobinNotBad.BiliClient.util.LocalCacheScanner;
 import com.RobinNotBad.BiliClient.util.MsgUtil;
 import com.RobinNotBad.BiliClient.util.ToolsUtil;
 import com.bumptech.glide.Glide;
@@ -45,6 +46,9 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public class LocalVideoAdapter extends RecyclerView.Adapter<LocalVideoAdapter.Holder> {
     private static final int TYPE_CREATE = 0;
@@ -54,14 +58,26 @@ public class LocalVideoAdapter extends RecyclerView.Adapter<LocalVideoAdapter.Ho
     private static final int TYPE_VIDEO = 4;
     private static final int TYPE_CREATE_SUB = 5;
     private static final long HOLD_TO_DRAG_MS = 320L;
-    private static final long MENU_AFTER_HAPTIC_MS = 180L;
+    // 震动后短暂延迟即视为本次长按已完成（自动回弹），无需等待手指抬起。
+    private static final long AUTO_COMMIT_AFTER_VIBRATE_MS = 80L;
 
     private final Context context;
+    private final Context glideContext;
     private final boolean categoryDetail;
     private final Handler dragHandler = new Handler(Looper.getMainLooper());
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final ExecutorService diffExecutor = Executors.newSingleThreadExecutor(r -> {
+        Thread thread = new Thread(r, "local-list-diff");
+        thread.setDaemon(true);
+        return thread;
+    });
+    private final HashMap<Long, Integer> categoryPositions = new HashMap<>();
+    private final HashMap<String, Integer> videoPositions = new HashMap<>();
     private final int dragTouchSlop;
     private final int dragActivationSlop;
     private ArrayList<Row> rows = new ArrayList<>();
+    private int submitToken;
+    private boolean released;
     private OnPrimaryActionListener primaryActionListener;
     private OnCategoryActionListener categoryClickListener;
     private OnCategoryActionListener categoryLongClickListener;
@@ -69,46 +85,109 @@ public class LocalVideoAdapter extends RecyclerView.Adapter<LocalVideoAdapter.Ho
     private View.OnClickListener downloadClickListener;
     private OnDragStartListener dragStartListener;
     private OnCreateSubcategoryListener createSubcategoryListener;
+    private OnVideoOpenListener videoOpenListener;
     private long nestTargetId = -1;
     private RecyclerView recyclerView;
+    private View.OnClickListener rowClickListener;
+    private DragTouchListener dragTouchListener;
 
     public LocalVideoAdapter(Context context, boolean categoryDetail) {
         this.context = context;
+        this.glideContext = context.getApplicationContext();
         this.categoryDetail = categoryDetail;
         dragTouchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
         dragActivationSlop = Math.max(4, dragTouchSlop / 2);
+        rowClickListener = new RowClickListener();
+        dragTouchListener = new DragTouchListener();
         setHasStableIds(true);
     }
 
     public void submitData(ArrayList<CacheCategory> categories,
                            ArrayList<LocalVideo> videos,
                            ArrayList<String> itemOrder) {
-        ArrayList<Row> newRows = buildRows(categories, videos, itemOrder);
-        ArrayList<Row> oldRows = rows;
-        DiffUtil.DiffResult diff = DiffUtil.calculateDiff(new DiffUtil.Callback() {
-            @Override
-            public int getOldListSize() {
-                return oldRows.size();
-            }
+        if (released) return;
+        final ArrayList<CacheCategory> categorySnapshot = new ArrayList<>(categories);
+        final ArrayList<LocalVideo> videoSnapshot = new ArrayList<>(videos);
+        final ArrayList<String> orderSnapshot = itemOrder == null
+                ? null : new ArrayList<>(itemOrder);
+        final ArrayList<Row> oldRows = new ArrayList<>(rows);
+        final int token = ++submitToken;
+        diffExecutor.execute(() -> {
+            final ArrayList<Row> newRows = buildRows(categorySnapshot,
+                    videoSnapshot, orderSnapshot);
+            final DiffUtil.DiffResult diff = DiffUtil.calculateDiff(
+                    new DiffUtil.Callback() {
+                        @Override
+                        public int getOldListSize() {
+                            return oldRows.size();
+                        }
 
-            @Override
-            public int getNewListSize() {
-                return newRows.size();
-            }
+                        @Override
+                        public int getNewListSize() {
+                            return newRows.size();
+                        }
 
-            @Override
-            public boolean areItemsTheSame(int oldPosition, int newPosition) {
-                return oldRows.get(oldPosition).key.equals(newRows.get(newPosition).key);
-            }
+                        @Override
+                        public boolean areItemsTheSame(int oldPosition,
+                                                       int newPosition) {
+                            return oldRows.get(oldPosition).key.equals(
+                                    newRows.get(newPosition).key);
+                        }
 
-            @Override
-            public boolean areContentsTheSame(int oldPosition, int newPosition) {
-                return oldRows.get(oldPosition).contentSignature()
-                        .equals(newRows.get(newPosition).contentSignature());
-            }
+                        @Override
+                        public boolean areContentsTheSame(int oldPosition,
+                                                           int newPosition) {
+                            return oldRows.get(oldPosition).contentSignature()
+                                    .equals(newRows.get(newPosition)
+                                            .contentSignature());
+                        }
+                    }, true);
+            mainHandler.post(() -> {
+                if (released || token != submitToken) return;
+                rows = newRows;
+                rebuildIndexes();
+                diff.dispatchUpdatesTo(this);
+            });
         });
-        rows = newRows;
-        diff.dispatchUpdatesTo(this);
+    }
+
+    /** Drops a pending data replacement before an interactive structural move. */
+    public void cancelPendingDataUpdate() {
+        submitToken++;
+    }
+
+    public void applyVideoProgress(String cacheKey,
+                                   Map<String, LocalPlaybackProgress> progress) {
+        Integer position = videoPositions.get(cacheKey);
+        if (position == null || position < 0 || position >= rows.size()) return;
+        Row row = rows.get(position);
+        if (row.type != TYPE_VIDEO || !cacheKey.equals(row.video.cacheKey)) return;
+        LocalCacheScanner.applyEpisodeProgress(row.video, progress);
+        notifyVideoProgressChanged(cacheKey);
+    }
+
+    /** Updates only the text of the matching attached video row. */
+    public void notifyVideoProgressChanged(String cacheKey) {
+        Integer position = videoPositions.get(cacheKey);
+        if (position == null || recyclerView == null) return;
+        RecyclerView.ViewHolder holder =
+                recyclerView.findViewHolderForAdapterPosition(position);
+        if (holder instanceof Holder) {
+            Holder item = (Holder) holder;
+            if (item.extra != null && position >= 0 && position < rows.size())
+                item.extra.setText(videoExtraText(rows.get(position).video));
+        }
+    }
+
+    /** Stops background list work when the owning Activity is destroyed. */
+    public void release() {
+        released = true;
+        submitToken++;
+        if (dragTouchListener != null) dragTouchListener.cancelTouch();
+        dragHandler.removeCallbacksAndMessages(null);
+        mainHandler.removeCallbacksAndMessages(null);
+        diffExecutor.shutdownNow();
+        recyclerView = null;
     }
 
     public void setOnPrimaryActionListener(OnPrimaryActionListener listener) {
@@ -140,27 +219,59 @@ public class LocalVideoAdapter extends RecyclerView.Adapter<LocalVideoAdapter.Ho
         createSubcategoryListener = listener;
     }
 
+    public void setOnVideoOpenListener(OnVideoOpenListener listener) {
+        videoOpenListener = listener;
+    }
+
     public void setNestTarget(long categoryId) {
         long old = nestTargetId;
+        if (old == categoryId) return;
         nestTargetId = categoryId;
         applyNestVisual(old, false);
         applyNestVisual(categoryId, true);
     }
 
     private void applyNestVisual(long categoryId, boolean nest) {
-        if (categoryId <= 0) return;
+        if (categoryId <= 0 || recyclerView == null) return;
+        Integer position = categoryPositions.get(categoryId);
+        if (position == null || position < 0 || position >= rows.size())
+            return;
+        Row row = rows.get(position);
+        if (row.type != TYPE_CATEGORY || row.category.id != categoryId)
+            return;
+        RecyclerView.ViewHolder holder =
+                recyclerView.findViewHolderForAdapterPosition(position);
+        if (holder instanceof Holder)
+            bindNestVisual((Holder) holder, row.category, nest);
+    }
+
+    private void rebuildIndexes() {
+        categoryPositions.clear();
+        videoPositions.clear();
         for (int i = 0; i < rows.size(); i++) {
             Row row = rows.get(i);
-            if (row.type == TYPE_CATEGORY && row.category.id == categoryId) {
-                if (recyclerView != null) {
-                    RecyclerView.ViewHolder holder =
-                            recyclerView.findViewHolderForAdapterPosition(i);
-                    if (holder instanceof Holder)
-                        bindNestVisual((Holder) holder, row.category, nest);
-                }
-                return;
-            }
+            if (row.type == TYPE_CATEGORY)
+                categoryPositions.put(row.category.id, i);
+            else if (row.type == TYPE_VIDEO)
+                videoPositions.put(row.video.cacheKey, i);
         }
+    }
+
+    private void updateIndexesAfterMove(int from, int to) {
+        if (from > to) {
+            for (int i = to; i <= from; i++) indexRow(i);
+        } else {
+            for (int i = from; i <= to; i++) indexRow(i);
+        }
+    }
+
+    private void indexRow(int position) {
+        if (position < 0 || position >= rows.size()) return;
+        Row row = rows.get(position);
+        if (row.type == TYPE_CATEGORY)
+            categoryPositions.put(row.category.id, position);
+        else if (row.type == TYPE_VIDEO)
+            videoPositions.put(row.video.cacheKey, position);
     }
 
     private void bindNestVisual(Holder item, CacheCategory category,
@@ -243,14 +354,16 @@ public class LocalVideoAdapter extends RecyclerView.Adapter<LocalVideoAdapter.Ho
 
     @Override
     public void onDetachedFromRecyclerView(@NonNull RecyclerView recyclerView) {
+        submitToken++;
+        if (dragTouchListener != null) dragTouchListener.cancelTouch();
         dragHandler.removeCallbacksAndMessages(null);
         this.recyclerView = null;
     }
 
     @Override
     public void onViewRecycled(@NonNull Holder holder) {
-        if (holder.dragTouchListener instanceof DragTouchListener)
-            ((DragTouchListener) holder.dragTouchListener).cancel();
+        if (dragTouchListener != null)
+            dragTouchListener.cancelIfTouching(holder.itemView);
     }
 
     @Override
@@ -276,8 +389,10 @@ public class LocalVideoAdapter extends RecyclerView.Adapter<LocalVideoAdapter.Ho
         Holder holder = new Holder(
                 LayoutInflater.from(context).inflate(layout, parent, false),
                 viewType);
+        if (viewType != TYPE_SECTION)
+            holder.itemView.setOnClickListener(rowClickListener);
         if (viewType == TYPE_CATEGORY || viewType == TYPE_VIDEO)
-            holder.dragTouchListener = new DragTouchListener(holder);
+            holder.itemView.setOnTouchListener(dragTouchListener);
         return holder;
     }
 
@@ -285,76 +400,66 @@ public class LocalVideoAdapter extends RecyclerView.Adapter<LocalVideoAdapter.Ho
     public void onBindViewHolder(@NonNull Holder item, int position) {
         Row row = rows.get(position);
         if (row.type == TYPE_CREATE) {
-            item.itemView.setOnTouchListener(null);
             item.title.setText(categoryDetail ? "+ 添加视频" : "+ 创建分类");
-            item.itemView.setOnClickListener(view -> {
-                if (primaryActionListener != null) primaryActionListener.onPrimaryAction();
-            });
-            item.itemView.setOnLongClickListener(null);
         } else if (row.type == TYPE_CREATE_SUB) {
-            item.itemView.setOnTouchListener(null);
             item.title.setText("+ 新建子分类");
-            item.itemView.setOnClickListener(view -> {
-                if (createSubcategoryListener != null)
-                    createSubcategoryListener.onCreateSubcategory();
-            });
-            item.itemView.setOnLongClickListener(null);
         } else if (row.type == TYPE_DOWNLOAD) {
-            item.itemView.setOnTouchListener(null);
             item.title.setText("下载任务");
-            item.itemView.setOnClickListener(downloadClickListener);
-            item.itemView.setOnLongClickListener(null);
         } else if (row.type == TYPE_CATEGORY) {
             CacheCategory category = row.category;
             bindNestVisual(item, category, category.id == nestTargetId);
             item.extra.setText(String.valueOf(category.videoCount));
-            if (category.cover == null || category.cover.isEmpty())
-                item.cover.setImageResource(R.mipmap.placeholder);
-            else
-                Glide.with(BiliTerminal.context).asDrawable().load(category.cover)
-                        .transition(GlideUtil.getTransitionOptions())
-                        .apply(RequestOptions.bitmapTransform(
-                                new RoundedCorners(ToolsUtil.dp2px(5))))
-                        .diskCacheStrategy(DiskCacheStrategy.RESOURCE)
-                        .placeholder(R.mipmap.placeholder)
-                        .into(item.cover);
-            item.itemView.setOnClickListener(view -> {
-                if (categoryClickListener != null)
-                    categoryClickListener.onCategoryAction(category);
-            });
-            item.itemView.setOnTouchListener(item.dragTouchListener);
-            item.itemView.setOnLongClickListener(null);
+            loadCover(item.cover, category.cover, true);
         } else if (row.type == TYPE_SECTION) {
-            item.itemView.setOnTouchListener(null);
             item.title.setText(row.sectionLabel);
-            item.itemView.setOnClickListener(null);
-            item.itemView.setOnLongClickListener(null);
         } else {
-            LocalVideo video = row.video;
-            showVideo(item, video);
-            item.itemView.setOnClickListener(view -> playVideo(video));
-            item.itemView.setOnTouchListener(item.dragTouchListener);
-            item.itemView.setOnLongClickListener(null);
+            showVideo(item, row.video);
         }
     }
 
     private void showVideo(Holder item, LocalVideo video) {
         item.title.setText(video.title);
+        item.extra.setText(videoExtraText(video));
+        loadCover(item.cover, video.cover, false);
+    }
+
+    private String videoExtraText(LocalVideo video) {
         String size = String.format(Locale.CHINA, "%.2f",
                 video.size / 1000000f) + "MB";
         String progress = video.progressLabel();
-        item.extra.setText(progress.isEmpty() ? size : size + " · " + progress);
-        Glide.with(BiliTerminal.context).asDrawable().load(video.cover)
+        return progress.isEmpty() ? size : size + " · " + progress;
+    }
+
+    private void loadCover(ImageView target, String cover, boolean category) {
+        if (cover == null || cover.isEmpty()) {
+            Glide.with(glideContext).clear(target);
+            target.setImageResource(R.mipmap.placeholder);
+            return;
+        }
+        int width = target.getWidth();
+        if (width <= 0) {
+            int displayWidth = context.getResources()
+                    .getDisplayMetrics().widthPixels;
+            width = Math.max(1, Math.round(displayWidth
+                    * (category ? 0.34f : 0.42f)));
+        }
+        int height = target.getHeight();
+        if (height <= 0)
+            height = Math.max(1, Math.round(width * 9f / 16f));
+        Glide.with(glideContext).asDrawable().load(cover)
                 .transition(GlideUtil.getTransitionOptions())
                 .apply(RequestOptions.bitmapTransform(
-                        new RoundedCorners(ToolsUtil.dp2px(5))))
+                                new RoundedCorners(ToolsUtil.dp2px(5)))
+                        .override(width, height))
                 .diskCacheStrategy(DiskCacheStrategy.RESOURCE)
                 .placeholder(R.mipmap.placeholder)
-                .into(item.cover);
+                .into(target);
     }
 
     private void playVideo(LocalVideo localVideo) {
         if (localVideo.episodes.isEmpty()) return;
+        if (videoOpenListener != null)
+            videoOpenListener.onVideoOpen(localVideo);
         if (localVideo.isSingleEpisode()) {
             openEpisode(localVideo, localVideo.firstEpisode());
         } else {
@@ -423,8 +528,10 @@ public class LocalVideoAdapter extends RecyclerView.Adapter<LocalVideoAdapter.Ho
     public void moveRow(int fromPosition, int toPosition) {
         if (!canMoveBetween(fromPosition, toPosition)
                 || fromPosition == toPosition) return;
+        cancelPendingDataUpdate();
         Row row = rows.remove(fromPosition);
         rows.add(toPosition, row);
+        updateIndexesAfterMove(fromPosition, toPosition);
         notifyItemMoved(fromPosition, toPosition);
     }
 
@@ -447,6 +554,8 @@ public class LocalVideoAdapter extends RecyclerView.Adapter<LocalVideoAdapter.Ho
         if (insertion > rows.size()) insertion = rows.size();
         rows.add(insertion, dragged);
         if (insertion == from) return false;
+        cancelPendingDataUpdate();
+        updateIndexesAfterMove(from, insertion);
         notifyItemMoved(from, insertion);
         return true;
     }
@@ -506,11 +615,14 @@ public class LocalVideoAdapter extends RecyclerView.Adapter<LocalVideoAdapter.Ho
         void onCreateSubcategory();
     }
 
+    public interface OnVideoOpenListener {
+        void onVideoOpen(LocalVideo video);
+    }
+
     public static class Holder extends RecyclerView.ViewHolder {
         final TextView title;
         final TextView extra;
         final ImageView cover;
-        View.OnTouchListener dragTouchListener;
 
         Holder(@NonNull View itemView, int viewType) {
             super(itemView);
@@ -536,42 +648,98 @@ public class LocalVideoAdapter extends RecyclerView.Adapter<LocalVideoAdapter.Ho
         }
     }
 
+    private final class RowClickListener implements View.OnClickListener {
+        @Override
+        public void onClick(View view) {
+            if (recyclerView == null) return;
+            int position = recyclerView.getChildAdapterPosition(view);
+            if (position == RecyclerView.NO_POSITION
+                    || position < 0 || position >= rows.size()) return;
+            Row row = rows.get(position);
+            if (row.type == TYPE_CREATE) {
+                if (primaryActionListener != null)
+                    primaryActionListener.onPrimaryAction();
+            } else if (row.type == TYPE_CREATE_SUB) {
+                if (createSubcategoryListener != null)
+                    createSubcategoryListener.onCreateSubcategory();
+            } else if (row.type == TYPE_DOWNLOAD) {
+                if (downloadClickListener != null)
+                    downloadClickListener.onClick(view);
+            } else if (row.type == TYPE_CATEGORY) {
+                if (categoryClickListener != null)
+                    categoryClickListener.onCategoryAction(row.category);
+            } else if (row.type == TYPE_VIDEO) {
+                playVideo(row.video);
+            }
+        }
+    }
+
     private final class DragTouchListener implements View.OnTouchListener {
-        private final Holder holder;
+        private View touchView;
+        private Holder touchHolder;
         private float downX;
         private float downY;
         private boolean pressed;
         private boolean armed;
         private boolean dragging;
-        private boolean menuShown;
+        private boolean autoCommitted;
+        private final Runnable autoCommitRunnable = () -> {
+            if (!pressed || !armed || dragging || autoCommitted
+                    || touchView == null || touchHolder == null)
+                return;
+            Holder holder = touchHolder;
+            View view = touchView;
+            autoCommitted = true;
+            pressed = false;
+            armed = false;
+            // 与抬手等价的自动回弹：清除按压/系统长按状态，再立即提交本次长按。
+            view.cancelLongPress();
+            view.setPressed(false);
+            notifyLongPress(holder);
+        };
+        private final Runnable armRunnable = () -> {
+            if (!pressed || dragging || touchView == null || touchHolder == null)
+                return;
+            armed = true;
+            vibrateLongPress(touchView);
+            ViewParent parent = touchView.getParent();
+            if (parent != null)
+                parent.requestDisallowInterceptTouchEvent(true);
+            dragHandler.removeCallbacks(autoCommitRunnable);
+            dragHandler.postDelayed(autoCommitRunnable,
+                    AUTO_COMMIT_AFTER_VIBRATE_MS);
+        };
 
-        private final Runnable armRunnable;
-        private final Runnable menuRunnable;
-
-        DragTouchListener(Holder holder) {
-            this.holder = holder;
-            menuRunnable = () -> {
-                if (!pressed || !armed || dragging || menuShown) return;
-                menuShown = true;
-                cancel();
-                holder.itemView.cancelLongPress();
-                holder.itemView.setPressed(false);
-                notifyLongPress();
-            };
-            armRunnable = () -> {
-                if (!pressed || dragging) return;
-                armed = true;
-                vibrateLongPress();
-                ViewParent parent = holder.itemView.getParent();
-                if (parent != null)
-                    parent.requestDisallowInterceptTouchEvent(true);
-                dragHandler.removeCallbacks(menuRunnable);
-                dragHandler.postDelayed(menuRunnable, MENU_AFTER_HAPTIC_MS);
-            };
+        void cancelIfTouching(View view) {
+            if (touchView == view) cancelTouch();
         }
 
-        private void vibrateLongPress() {
-            if (holder.itemView.performHapticFeedback(
+        void cancelTouch() {
+            pressed = false;
+            armed = false;
+            dragging = false;
+            autoCommitted = false;
+            dragHandler.removeCallbacks(armRunnable);
+            dragHandler.removeCallbacks(autoCommitRunnable);
+            View view = touchView;
+            if (view != null) {
+                ViewParent parent = view.getParent();
+                if (parent != null)
+                    parent.requestDisallowInterceptTouchEvent(false);
+            }
+            touchView = null;
+            touchHolder = null;
+        }
+
+        private Holder findHolder(View view) {
+            if (recyclerView == null) return null;
+            RecyclerView.ViewHolder holder =
+                    recyclerView.findContainingViewHolder(view);
+            return holder instanceof Holder ? (Holder) holder : null;
+        }
+
+        private void vibrateLongPress(View view) {
+            if (view.performHapticFeedback(
                     HapticFeedbackConstants.LONG_PRESS))
                 return;
             Vibrator vibrator = (Vibrator) context.getSystemService(
@@ -585,30 +753,21 @@ public class LocalVideoAdapter extends RecyclerView.Adapter<LocalVideoAdapter.Ho
             }
         }
 
-        void cancel() {
-            pressed = false;
-            armed = false;
-            dragHandler.removeCallbacks(armRunnable);
-            dragHandler.removeCallbacks(menuRunnable);
-            ViewParent parent = holder.itemView.getParent();
-            if (parent != null)
-                parent.requestDisallowInterceptTouchEvent(false);
-        }
-
         private void startDragNow() {
-            if (dragging
+            Holder holder = touchHolder;
+            if (dragging || holder == null
                     || holder.getAdapterPosition() == RecyclerView.NO_POSITION) {
-                cancel();
+                cancelTouch();
                 return;
             }
-            cancel();
+            cancelTouch();
             dragging = true;
             holder.itemView.cancelLongPress();
             if (dragStartListener != null)
                 dragStartListener.onDragStart(holder);
         }
 
-        private void notifyLongPress() {
+        private void notifyLongPress(Holder holder) {
             int position = holder.getAdapterPosition();
             if (position == RecyclerView.NO_POSITION) return;
             CacheCategory category = LocalVideoAdapter.this.getCategoryAt(position);
@@ -627,27 +786,34 @@ public class LocalVideoAdapter extends RecyclerView.Adapter<LocalVideoAdapter.Ho
             boolean handled = false;
             switch (event.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
-                    cancel();
-                    dragging = false;
-                    menuShown = false;
+                    cancelTouch();
+                    touchView = view;
+                    touchHolder = findHolder(view);
+                    if (touchHolder == null) break;
                     downX = event.getX();
                     downY = event.getY();
                     pressed = true;
+                    autoCommitted = false;
                     dragHandler.postDelayed(armRunnable, HOLD_TO_DRAG_MS);
                     break;
                 case MotionEvent.ACTION_MOVE:
-                    if (menuShown) {
-                        handled = true;
-                        break;
-                    }
-                    if (!pressed || dragging) break;
+                    if (dragging) break;
                     float dx = event.getX() - downX;
                     float dy = event.getY() - downY;
                     float distanceSquared = dx * dx + dy * dy;
+                    if (autoCommitted) {
+                        // 自动回弹后仍允许明确拖动来排序；小幅移动吞掉，避免误触滚动。
+                        if (distanceSquared
+                                > dragTouchSlop * dragTouchSlop)
+                            startDragNow();
+                        handled = true;
+                        break;
+                    }
+                    if (!pressed) break;
                     if (!armed) {
                         if (distanceSquared
                                 > dragTouchSlop * dragTouchSlop)
-                            cancel();
+                            cancelTouch();
                     } else if (distanceSquared
                             > dragActivationSlop * dragActivationSlop) {
                         startDragNow();
@@ -655,25 +821,23 @@ public class LocalVideoAdapter extends RecyclerView.Adapter<LocalVideoAdapter.Ho
                     }
                     break;
                 case MotionEvent.ACTION_UP:
-                    boolean alreadyShown = menuShown;
-                    boolean longPress = pressed && armed
-                            && !dragging && !menuShown;
-                    cancel();
-                    dragging = false;
-                    menuShown = false;
-                    if (longPress) {
+                    Holder holder = touchHolder;
+                    boolean wasAutoCommitted = autoCommitted;
+                    boolean longPress = pressed && armed && !dragging
+                            && !autoCommitted;
+                    cancelTouch();
+                    if (wasAutoCommitted) {
+                        // 长按已在震动后自动提交，抬手不重复触发，也不触发单击。
+                        handled = true;
+                    } else if (longPress && holder != null) {
                         view.cancelLongPress();
                         view.setPressed(false);
-                        notifyLongPress();
-                        handled = true;
-                    } else if (alreadyShown) {
+                        notifyLongPress(holder);
                         handled = true;
                     }
                     break;
                 case MotionEvent.ACTION_CANCEL:
-                    cancel();
-                    dragging = false;
-                    menuShown = false;
+                    cancelTouch();
                     break;
                 default:
                     break;

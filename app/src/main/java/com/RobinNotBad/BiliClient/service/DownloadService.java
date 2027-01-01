@@ -28,6 +28,7 @@ import com.RobinNotBad.BiliClient.model.SubtitleLink;
 import com.RobinNotBad.BiliClient.util.CenterThreadPool;
 import com.RobinNotBad.BiliClient.util.FileUtil;
 import com.RobinNotBad.BiliClient.util.GlideUtil;
+import com.RobinNotBad.BiliClient.util.LocalCacheScanner;
 import com.RobinNotBad.BiliClient.util.Logu;
 import com.RobinNotBad.BiliClient.util.MsgUtil;
 import com.RobinNotBad.BiliClient.util.NetWorkUtil;
@@ -147,6 +148,7 @@ public class DownloadService extends Service {
                     downloadSection(next);
                 } catch (DownloadException e) {
                     saveFailure(next, e);
+                    LocalCacheScanner.invalidateFiles();
                     if (deletionRequestedId == next.id) {
                         deleteRequestedTask(next);
                         deletionRequestedId = -1;
@@ -174,8 +176,10 @@ public class DownloadService extends Service {
             exitCode = ERR_UNKNOWN;
             finalMessage = "下载失败：" + readableError(e);
             Logu.e("下载异常", readableError(e));
-            if (section != null)
+            if (section != null) {
                 saveFailure(section, new DownloadException(finalMessage, e, false));
+                LocalCacheScanner.invalidateFiles();
+            }
             section = null;
         } finally {
             workerRunning = false;
@@ -582,9 +586,10 @@ public class DownloadService extends Service {
     }
 
     private void refreshLocalList() {
+        LocalCacheScanner.invalidateFiles();
         InstanceActivity instance = BiliTerminal.getInstanceActivityOnTop();
         if (instance instanceof LocalListActivity && !instance.isDestroyed())
-            ((LocalListActivity) instance).refresh();
+            ((LocalListActivity) instance).onCacheDataChanged();
     }
 
     @Override
@@ -598,6 +603,7 @@ public class DownloadService extends Service {
                     active.downloadedBytes, active.totalBytes);
             setState(active.id, "paused");
             saveError(active.id, "应用或系统结束后台下载，进度已保留");
+            LocalCacheScanner.invalidateFiles();
         }
         section = null;
         percent = -1;
@@ -691,6 +697,7 @@ public class DownloadService extends Service {
         }
         File folder = task.getPath();
         if (folder != null && folder.exists()) FileUtil.deleteFolder(folder);
+        LocalCacheScanner.invalidateFiles();
         deleteSection(task.id);
         return false;
     }
@@ -698,6 +705,7 @@ public class DownloadService extends Service {
     private static void deleteRequestedTask(DownloadSection task) {
         File folder = task.getPath();
         if (folder != null && folder.exists()) FileUtil.deleteFolder(folder);
+        LocalCacheScanner.invalidateFiles();
         deleteSection(task.id);
     }
 
@@ -751,6 +759,7 @@ public class DownloadService extends Service {
                     throw new IOException("无法创建缓存目录");
                 File marker = new File(folder, ".DOWNLOADING");
                 if (!marker.exists()) marker.createNewFile();
+                LocalCacheScanner.invalidateFiles();
                 MsgUtil.showMsg("audio_only".equals(downloadType)
                         ? "已添加音频下载" : "已添加下载");
                 start(-1);

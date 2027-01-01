@@ -13,6 +13,7 @@ public class InstanceActivity extends BaseActivity {
     protected void onCreate(Bundle savedInstanceState) {
         BiliTerminal.setInstance(this);
         super.onCreate(savedInstanceState);
+        BiliTerminal.onFirstScreenReady();
     }
 
     public void setMenuClick() {

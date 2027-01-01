@@ -20,6 +20,7 @@ import com.RobinNotBad.BiliClient.model.PlayerData;
 import com.RobinNotBad.BiliClient.ui.widget.recycler.CustomLinearManager;
 import com.RobinNotBad.BiliClient.util.CenterThreadPool;
 import com.RobinNotBad.BiliClient.util.FileUtil;
+import com.RobinNotBad.BiliClient.util.LocalCacheScanner;
 import com.RobinNotBad.BiliClient.util.MsgUtil;
 
 import java.io.File;
@@ -138,13 +139,16 @@ public class LocalPageChooseActivity extends BaseActivity {
                 }
 
                 LocalPlaybackStore.deleteEpisodeProgress(cacheKey, episode.episodeKey);
+                LocalCacheScanner.invalidateFiles();
                 runOnUiThread(() -> {
                     episodes.remove(episode);
                     adapter.submitList(new ArrayList<>(episodes));
                     if (episodes.isEmpty()) {
                         if (parentFolder.exists()) FileUtil.deleteFolder(parentFolder);
-                        if (!parentFolder.exists())
+                        if (!parentFolder.exists()) {
                             CacheCategoryStore.removeVideo(cacheKey);
+                            LocalCacheScanner.invalidateFiles();
+                        }
                     }
                     MsgUtil.showMsg("删除成功");
                 });

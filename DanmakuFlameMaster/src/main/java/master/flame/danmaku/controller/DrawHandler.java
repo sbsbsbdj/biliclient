@@ -329,7 +329,8 @@ public class DrawHandler extends Handler {
             }
             thread.quit();
             try {
-                thread.join();
+                // 更新线程每 100ms 检查一次退出标记，这里限制等待时间，避免无限期阻塞。
+                thread.join(1000);
             } catch (InterruptedException e) {
                 e.printStackTrace();
             }
@@ -392,7 +393,15 @@ public class DrawHandler extends Handler {
                     lastTime = startMS;
                     long d = syncTimer(startMS);
                     if (d < 0) {
-                        SystemClock.sleep(60 - d);
+                        // 原实现直接 SystemClock.sleep(60 - d)。当播放器暂停/回跳使弹幕时间大幅超前时，
+                        // d 可能是很大的负数，更新线程会长时间睡眠且不响应退出，
+                        // 导致 DanmakuView.release() 内部的 join 卡死主线程。
+                        long sleepUntil = SystemClock.uptimeMillis() + (60 - d);
+                        while (!isQuited() && !quitFlag) {
+                            long remain = sleepUntil - SystemClock.uptimeMillis();
+                            if (remain <= 0) break;
+                            SystemClock.sleep(Math.min(remain, 100L));
+                        }
                         continue;
                     }
                     d = mDanmakuView.drawDanmakus();

@@ -10,6 +10,8 @@ import com.RobinNotBad.BiliClient.model.LocalPlaybackProgress;
 import java.util.UUID;
 
 public class LocalPlaybackTracker {
+    private static final long COMMIT_INTERVAL_MS = 10000L;
+
     private final String progressKey;
     private final String cacheKey;
     private final LocalEpisode episode;
@@ -21,9 +23,9 @@ public class LocalPlaybackTracker {
     private long sessionWatchedMs;
     private long sessionMaxPositionMs;
     private long durationMs;
-    private long lastProgressSave;
-    private long lastEventSave;
+    private long lastCommitElapsed;
     private boolean sessionActive;
+    private boolean paused;
     private boolean finished;
 
     public LocalPlaybackTracker(String progressKey, String cacheKey,
@@ -36,8 +38,8 @@ public class LocalPlaybackTracker {
             LocalPlaybackProgress progress =
                     LocalPlaybackStore.getProgress(this.progressKey);
             if (progress != null) {
-                lastPositionMs = progress.positionMs;
-                durationMs = progress.durationMs;
+                lastPositionMs = Math.max(0, progress.positionMs);
+                durationMs = Math.max(0, progress.durationMs);
             }
         } catch (Exception ignored) {
             lastPositionMs = 0;
@@ -45,75 +47,110 @@ public class LocalPlaybackTracker {
         }
     }
 
-    public long getInitialPosition() {
+    public synchronized long getInitialPosition() {
         return Math.max(0, lastPositionMs);
     }
 
-    public void onPlaybackTick(long positionMs, long durationMs) {
+    public synchronized void onPlaybackTick(long positionMs, long durationMs) {
         if (finished) return;
+        positionMs = Math.max(0, positionMs);
         updateDuration(durationMs);
-        ensureSession();
+        boolean resumedFromPause = paused;
+        paused = false;
         long now = SystemClock.elapsedRealtime();
-        if (lastTickElapsed >= 0 && positionMs + 2000 >= lastPositionMs) {
-            sessionWatchedMs += Math.min(
-                    1500L, Math.max(0L, now - lastTickElapsed));
-        } else if (lastTickElapsed >= 0) {
-            endSession(positionMs);
-            ensureSession();
-            now = SystemClock.elapsedRealtime();
+
+        if (lastTickElapsed >= 0 && positionMs + 2000 < lastPositionMs) {
+            if (sessionActive) {
+                commitState(lastPositionMs, false);
+                sessionActive = false;
+                OfflinePlaybackReporter.scheduleSync();
+            }
+            ensureSession(now);
+            lastTickElapsed = -1;
+        } else {
+            ensureSession(now);
+            if (resumedFromPause) lastTickElapsed = now;
+            if (lastTickElapsed >= 0) {
+                sessionWatchedMs += Math.min(
+                        1500L, Math.max(0L, now - lastTickElapsed));
+            }
         }
+
         lastTickElapsed = now;
         lastPositionMs = positionMs;
         sessionMaxPositionMs = Math.max(sessionMaxPositionMs, positionMs);
 
-        if (now - lastProgressSave >= 5000) {
-            persistProgress(positionMs);
-            lastProgressSave = now;
-        }
-        if (now - lastEventSave >= 5000) {
-            persistEvent(positionMs, true);
-            lastEventSave = now;
+        if (now - lastCommitElapsed >= COMMIT_INTERVAL_MS) {
+            commitState(positionMs, true);
+            lastCommitElapsed = now;
         }
     }
 
-    public void onSeek(long positionMs) {
+    public synchronized void onSeek(long positionMs) {
+        if (finished) return;
+        positionMs = Math.max(0, positionMs);
         if (sessionActive) {
-            persistEvent(lastPositionMs, false);
+            commitState(lastPositionMs, false);
             sessionActive = false;
             OfflinePlaybackReporter.scheduleSync();
         }
+        persistProgress(positionMs);
         lastPositionMs = positionMs;
+        sessionMaxPositionMs = positionMs;
         lastTickElapsed = SystemClock.elapsedRealtime();
+        paused = false;
     }
 
-    public void onPause(long positionMs, long durationMs) {
-        if (finished) return;
+    public synchronized void onPause(long positionMs, long durationMs) {
+        if (finished || paused) return;
+        positionMs = Math.max(0, positionMs);
         updateDuration(durationMs);
-        persistProgress(positionMs);
-        if (sessionActive) endSession(positionMs);
+        if (sessionActive) {
+            commitState(positionMs, false);
+            sessionActive = false;
+            OfflinePlaybackReporter.scheduleSync();
+        } else {
+            persistProgress(positionMs);
+        }
         lastPositionMs = positionMs;
         lastTickElapsed = -1;
+        paused = true;
     }
 
-    public void onCompletion(long durationMs) {
+    public synchronized void onCompletion(long durationMs) {
         if (finished) return;
         updateDuration(durationMs);
-        persistProgress(durationMs);
-        if (sessionActive) endSession(durationMs);
+        if (sessionActive) {
+            commitState(this.durationMs, false);
+            sessionActive = false;
+            OfflinePlaybackReporter.scheduleSync();
+        } else {
+            persistProgress(this.durationMs);
+        }
         lastPositionMs = 0;
+        sessionMaxPositionMs = 0;
         lastTickElapsed = -1;
+        paused = false;
     }
 
-    public void finish(long positionMs, long durationMs) {
+    public synchronized void finish(long positionMs, long durationMs) {
         if (finished) return;
+        positionMs = Math.max(0, positionMs);
         updateDuration(durationMs);
-        persistProgress(positionMs);
-        if (sessionActive) endSession(positionMs);
+        if (sessionActive) {
+            commitState(positionMs, false);
+            sessionActive = false;
+            OfflinePlaybackReporter.scheduleSync();
+        } else {
+            persistProgress(positionMs);
+        }
+        lastPositionMs = positionMs;
+        lastTickElapsed = -1;
+        paused = true;
         finished = true;
-        OfflinePlaybackReporter.scheduleSync();
     }
 
-    private void ensureSession() {
+    private void ensureSession(long now) {
         if (sessionActive) return;
         sessionActive = true;
         sessionStartTs = System.currentTimeMillis() / 1000L;
@@ -122,18 +159,27 @@ public class LocalPlaybackTracker {
         sessionWatchedMs = 0;
         sessionMaxPositionMs = 0;
         lastTickElapsed = -1;
-        lastEventSave = 0;
-    }
-
-    private void endSession(long positionMs) {
-        if (!sessionActive) return;
-        persistEvent(positionMs, false);
-        sessionActive = false;
-        OfflinePlaybackReporter.scheduleSync();
+        lastCommitElapsed = now;
     }
 
     private void updateDuration(long durationMs) {
         if (durationMs > 0) this.durationMs = durationMs;
+    }
+
+    private void commitState(long positionMs, boolean active) {
+        if (progressKey.isEmpty()) return;
+        episode.durationMs = durationMs;
+        LocalPlaybackEvent event = buildEvent(positionMs, active);
+        try {
+            if (event != null)
+                LocalPlaybackStore.saveProgressAndEvent(
+                        progressKey, cacheKey, episode, positionMs, event);
+            else
+                LocalPlaybackStore.saveProgress(
+                        progressKey, cacheKey, episode, positionMs);
+        } catch (Exception ignored) {
+            // A storage failure must not interrupt video playback.
+        }
     }
 
     private void persistProgress(long positionMs) {
@@ -143,16 +189,17 @@ public class LocalPlaybackTracker {
             LocalPlaybackStore.saveProgress(
                     progressKey, cacheKey, episode, positionMs);
         } catch (Exception ignored) {
-            // 播放进度保存失败不能影响视频播放。
+            // A storage failure must not interrupt video playback.
         }
     }
 
-    private void persistEvent(long positionMs, boolean active) {
-        if (!SharedPreferencesUtil.getBoolean(
+    private LocalPlaybackEvent buildEvent(long positionMs, boolean active) {
+        if (!sessionActive || sessionEventId.isEmpty()
+                || !SharedPreferencesUtil.getBoolean(
                 SharedPreferencesUtil.OFFLINE_PLAYBACK_REPORT_ENABLE, true)
                 || mid <= 0 || episode.aid <= 0 || episode.cid <= 0
-                || sessionEventId.isEmpty())
-            return;
+                || sessionWatchedMs < 1000)
+            return null;
         LocalPlaybackEvent event = new LocalPlaybackEvent();
         event.eventId = sessionEventId;
         event.accountMid = mid;
@@ -171,12 +218,6 @@ public class LocalPlaybackTracker {
         event.createdAt = sessionStartTs * 1000L;
         event.updatedAt = System.currentTimeMillis();
         event.active = active;
-        if (sessionWatchedMs >= 1000) {
-            try {
-                LocalPlaybackStore.upsertEvent(event);
-            } catch (Exception ignored) {
-                // 离线记录失败时仍保留本地播放进度。
-            }
-        }
+        return event;
     }
 }

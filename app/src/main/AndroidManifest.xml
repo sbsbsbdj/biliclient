@@ -19,6 +19,8 @@
     <uses-permission android:name="android.permission.READ_PHONE_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
     <application
         android:name=".BiliTerminal"
@@ -35,6 +37,11 @@
         <service android:name=".service.DownloadService"
             android:foregroundServiceType="mediaProjection"
             android:enabled="true"/>
+        <service
+            android:name=".service.BackgroundAudioService"
+            android:enabled="true"
+            android:exported="false"
+            android:stopWithTask="false" />
 
         <provider android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.FileProvider"
@@ -188,6 +195,11 @@
             android:name=".activity.video.local.LocalListActivity"
             android:exported="true"
             android:label="缓存"
+            android:screenOrientation="locked" />
+        <activity
+            android:name=".activity.video.local.LocalCacheCategoryEditActivity"
+            android:exported="false"
+            android:label="编辑分类"
             android:screenOrientation="locked" />
         <activity
             android:name=".activity.video.local.CacheAddVideoActivity"

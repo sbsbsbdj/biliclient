@@ -17,11 +17,13 @@ import android.media.AudioManager;
 import android.media.MediaMetadata;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
+import android.net.Uri;
 import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
 import android.util.DisplayMetrics;
 import android.view.GestureDetector;
 import android.view.Gravity;
@@ -66,6 +68,7 @@ import com.RobinNotBad.BiliClient.model.PlayerData;
 import com.RobinNotBad.BiliClient.model.Subtitle;
 import com.RobinNotBad.BiliClient.model.SubtitleLink;
 import com.RobinNotBad.BiliClient.model.ViewPoint;
+import com.RobinNotBad.BiliClient.service.BackgroundAudioService;
 import com.RobinNotBad.BiliClient.ui.widget.BatteryView;
 import com.RobinNotBad.BiliClient.ui.widget.HighEnergyProgressBar;
 import com.RobinNotBad.BiliClient.ui.widget.recycler.CustomLinearManager;
@@ -87,6 +90,7 @@ import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -122,6 +126,8 @@ import tv.danmaku.ijk.media.player.IMediaPlayer;
 import tv.danmaku.ijk.media.player.IjkMediaPlayer;
 
 public class PlayerActivity extends Activity implements IjkMediaPlayer.OnPreparedListener {
+    private static final int REQUEST_BACKGROUND_OVERLAY = 3107;
+    private static WeakReference<PlayerActivity> activePlayerRef = new WeakReference<>(null);
     private boolean destroyed = false;
 
     private IjkMediaPlayer ijkPlayer;
@@ -146,7 +152,7 @@ public class PlayerActivity extends Activity implements IjkMediaPlayer.OnPrepare
     private ImageView img_loading;
     private AnimationDrawable anim_loading;
     private ImageButton btn_control, btn_danmaku, btn_loop, btn_rotate, btn_menu, btn_subtitle, btn_danmaku_send,
-            btn_audio_only, btn_page_selector, btn_auto_next, btn_quality, btn_viewpoint, btn_debug;
+            btn_audio_only, btn_background_audio, btn_page_selector, btn_auto_next, btn_quality, btn_viewpoint, btn_debug;
     private HighEnergyProgressBar seekbar_progress;
     private SeekBar seekbar_speed;
     private TextView text_progress, text_online, text_volume, loading_text0, loading_text1, text_speed, text_newspeed;
@@ -163,6 +169,10 @@ public class PlayerActivity extends Activity implements IjkMediaPlayer.OnPrepare
     private boolean menu_opened = false;
     private boolean isAudioOnlyMode = false;
     private boolean isLocalAudioFile = false; // 标记是否为本地音频文件
+    private boolean handedOffToBackground = false;
+    private boolean foregroundPausedBackground = false;
+    private boolean pendingBackgroundPlayback = false;
+    private boolean overlayPermissionRequested = false;
 
     private int video_all, video_now, video_now_last;
     private long progress_history;
@@ -221,6 +231,24 @@ public class PlayerActivity extends Activity implements IjkMediaPlayer.OnPrepare
     private boolean questionShown = false;
     private LinearLayout interactionChoiceLayout;
 
+    /**
+     * 点击悬浮返回窗或后台通知时，先把当前前台播放器正常关闭。
+     * 主动切换回原后台视频时不触发“退出前台后自动恢复旧后台音频”，因为马上要接管该后台视频。
+     */
+    public static void finishActiveForegroundForBackgroundSwitch() {
+        Runnable task = () -> {
+            PlayerActivity current = activePlayerRef.get();
+            if (current == null || current.isFinishing()) return;
+            current.foregroundPausedBackground = false;
+            current.finish();
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            task.run();
+        } else {
+            new Handler(Looper.getMainLooper()).post(task);
+        }
+    }
+
     @Override
     public void onBackPressed() {
         if (!SharedPreferencesUtil.getBoolean("back_disable", false))
@@ -265,7 +293,7 @@ public class PlayerActivity extends Activity implements IjkMediaPlayer.OnPrepare
 
         isLiveMode = intent.getBooleanExtra("live_mode", false);
         isOnlineVideo = video_url.contains("http");
-        hasDanmaku = !danmaku_url.equals("");
+        hasDanmaku = danmaku_url != null && !danmaku_url.equals("");
 
         if (intent.hasExtra("pagenames") && intent.hasExtra("cids")) {
             pagenames = intent.getStringArrayListExtra("pagenames");
@@ -317,6 +345,13 @@ public class PlayerActivity extends Activity implements IjkMediaPlayer.OnPrepare
     protected void onCreate(Bundle savedInstanceState) {
         Logu.v("加载", "加载");
         super.onCreate(savedInstanceState);
+        boolean openedFromBackgroundIntent = getIntent() != null
+                && getIntent().getBooleanExtra("from_background_service", false);
+        if (openedFromBackgroundIntent) {
+            // 从悬浮窗/通知返回原后台视频时，先关闭仍在播放的其他前台视频。
+            finishActiveForegroundForBackgroundSwitch();
+        }
+        activePlayerRef = new WeakReference<>(this);
 
         screen_landscape = SharedPreferencesUtil.getBoolean("player_autolandscape", false)
                 || SharedPreferencesUtil.getBoolean("ui_landscape", false);
@@ -333,6 +368,23 @@ public class PlayerActivity extends Activity implements IjkMediaPlayer.OnPrepare
         if (!getExtras()) {
             finish();
             return;
+        }
+        boolean openedFromBackground = getIntent().getBooleanExtra(
+                "from_background_service", false);
+        if (openedFromBackground) {
+            long resumedPosition = BackgroundAudioService.takeOverPosition(
+                    getIntent().getIntExtra("session_id", 0));
+            if (resumedPosition >= 0) {
+                progress_history = resumedPosition;
+            }
+            getIntent().removeExtra("from_background_service");
+            getIntent().removeExtra("session_id");
+        } else if (BackgroundAudioService.isActive()) {
+            // 后台音频正在播放：只暂停并保留服务与悬浮窗，关闭当前视频后自动继续。
+            foregroundPausedBackground = true;
+            BackgroundAudioService.pauseForForeground();
+        } else {
+            BackgroundAudioService.stopActive(this);
         }
         initLocalPlaybackTracker();
 
@@ -395,6 +447,7 @@ public class PlayerActivity extends Activity implements IjkMediaPlayer.OnPrepare
                     btn_loop.setVisibility(View.GONE);
                     // 直播模式隐藏听视频模式按钮
                     btn_audio_only.setVisibility(View.GONE);
+                    btn_background_audio.setVisibility(View.GONE);
                     // 直播模式隐藏自动下一个按钮
                     btn_auto_next.setVisibility(View.GONE);
                     // 直播模式隐藏分P选择器按钮
@@ -466,6 +519,8 @@ public class PlayerActivity extends Activity implements IjkMediaPlayer.OnPrepare
         btn_danmaku_send = findViewById(R.id.danmaku_send_btn);
         btn_subtitle = findViewById(R.id.subtitle_btn);
         btn_audio_only = findViewById(R.id.audio_only_btn);
+        btn_background_audio = findViewById(R.id.background_audio_btn);
+        btn_background_audio.setOnClickListener(view -> enterBackgroundPlayback());
         btn_control = findViewById(R.id.button_video);
         btn_page_selector = findViewById(R.id.button_page_selector);
         btn_auto_next = findViewById(R.id.auto_next_btn);
@@ -962,7 +1017,6 @@ public class PlayerActivity extends Activity implements IjkMediaPlayer.OnPrepare
     @Override
     public void onPrepared(IMediaPlayer mediaPlayer) {
         if (destroyed) {
-            ijkPlayer.release();
             return;
         }
 
@@ -1016,6 +1070,7 @@ public class PlayerActivity extends Activity implements IjkMediaPlayer.OnPrepare
                 btn_audio_only.setOnClickListener(view -> toggleAudioOnlyMode());
                 btn_audio_only.setVisibility(View.VISIBLE);
             }
+            btn_background_audio.setVisibility(View.VISIBLE);
 
             if (hasMultiplePages()) {
                 btn_page_selector.setVisibility(View.VISIBLE);
@@ -1041,6 +1096,7 @@ public class PlayerActivity extends Activity implements IjkMediaPlayer.OnPrepare
             // 直播模式下隐藏这些按钮
             btn_loop.setVisibility(View.GONE);
             btn_audio_only.setVisibility(View.GONE);
+            btn_background_audio.setVisibility(View.GONE);
             btn_page_selector.setVisibility(View.GONE);
             btn_auto_next.setVisibility(View.GONE);
             btn_quality.setVisibility(View.GONE);
@@ -1661,6 +1717,34 @@ public class PlayerActivity extends Activity implements IjkMediaPlayer.OnPrepare
         }
     }
 
+    /**
+     * 切换分P、清晰度、听视频或互动分支时，旧播放器的 stop/release 会等待解码线程退出，
+     * 放到后台执行，避免阻塞界面线程。
+     */
+    private void releaseCurrentPlayerAsync() {
+        final IjkMediaPlayer oldPlayer = ijkPlayer;
+        ijkPlayer = null;
+        if (oldPlayer == null) return;
+        try {
+            oldPlayer.setOnPreparedListener(null);
+            oldPlayer.setOnCompletionListener(null);
+            oldPlayer.setOnErrorListener(null);
+            oldPlayer.setOnInfoListener(null);
+            oldPlayer.setOnBufferingUpdateListener(null);
+        } catch (Exception ignored) {
+        }
+        CenterThreadPool.run(() -> {
+            try {
+                oldPlayer.stop();
+            } catch (Exception ignored) {
+            }
+            try {
+                oldPlayer.release();
+            } catch (Exception ignored) {
+            }
+        });
+    }
+
     private void playerPause() {
         isPlaying = false;
         if (ijkPlayer != null && isPrepared) {
@@ -1720,11 +1804,13 @@ public class PlayerActivity extends Activity implements IjkMediaPlayer.OnPrepare
     protected void onPause() {
         super.onPause();
         Logu.v("onPause");
-        if (localPlaybackTracker != null && ijkPlayer != null && isPrepared)
-            localPlaybackTracker.onPause(
-                    ijkPlayer.getCurrentPosition(), ijkPlayer.getDuration());
-        if (!SharedPreferencesUtil.getBoolean("player_background", false)) {
-            playerPause();
+        if (!handedOffToBackground) {
+            if (localPlaybackTracker != null && ijkPlayer != null && isPrepared)
+                localPlaybackTracker.onPause(
+                        ijkPlayer.getCurrentPosition(), ijkPlayer.getDuration());
+            if (!SharedPreferencesUtil.getBoolean("player_background", false)) {
+                playerPause();
+            }
         }
     }
 
@@ -1744,6 +1830,10 @@ public class PlayerActivity extends Activity implements IjkMediaPlayer.OnPrepare
 
     @Override
     protected void onDestroy() {
+        PlayerActivity currentActive = activePlayerRef.get();
+        if (currentActive == this) {
+            activePlayerRef = new WeakReference<>(null);
+        }
         if (!isFinishing()) {
             super.onDestroy();
             return; // 貌似有些设备启动activity会先调用一下onDestroy，头大…… 不super还会报错
@@ -1758,13 +1848,35 @@ public class PlayerActivity extends Activity implements IjkMediaPlayer.OnPrepare
 
         cancelAllTimers();
 
-        if (mDanmakuView != null) {
-            mDanmakuView.release();
-            mDanmakuView = null;
+        final IDanmakuView danmakuToRelease = mDanmakuView;
+        mDanmakuView = null;
+        if (danmakuToRelease != null) {
+            // DanmakuView.release() 内部会 join 弹幕线程，绝不能在主线程同步执行。
+            CenterThreadPool.run(() -> {
+                try {
+                    danmakuToRelease.release();
+                } catch (Exception ignored) {
+                }
+            });
         }
-        if (ijkPlayer != null) {
-            ijkPlayer.release();
-            ijkPlayer = null;
+        final IjkMediaPlayer playerToRelease = ijkPlayer;
+        ijkPlayer = null;
+        if (playerToRelease != null) {
+            try {
+                playerToRelease.setOnPreparedListener(null);
+                playerToRelease.setOnCompletionListener(null);
+                playerToRelease.setOnErrorListener(null);
+                playerToRelease.setOnInfoListener(null);
+                playerToRelease.setOnBufferingUpdateListener(null);
+            } catch (Exception ignored) {
+            }
+            // IjkPlayer 释放会等待解码线程退出，绝不能在主线程同步执行。
+            CenterThreadPool.run(() -> {
+                try {
+                    playerToRelease.release();
+                } catch (Exception ignored) {
+                }
+            });
         }
 
         if (isOnlineVideo && danmakuFile != null && danmakuFile.exists())
@@ -2226,6 +2338,78 @@ public class PlayerActivity extends Activity implements IjkMediaPlayer.OnPrepare
         }
     }
 
+    @SuppressLint("NewApi")
+    private boolean canShowBackgroundOverlay() {
+        return Build.VERSION.SDK_INT < Build.VERSION_CODES.M
+                || Settings.canDrawOverlays(this);
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode == REQUEST_BACKGROUND_OVERLAY && pendingBackgroundPlayback) {
+            pendingBackgroundPlayback = false;
+            if (!canShowBackgroundOverlay()) {
+                MsgUtil.showMsg("未开启悬浮窗权限，将使用通知控制后台播放");
+            }
+            enterBackgroundPlayback();
+            return;
+        }
+        super.onActivityResult(requestCode, resultCode, data);
+    }
+
+    private void enterBackgroundPlayback() {
+        if (isLiveMode) {
+            MsgUtil.showMsg("直播暂不支持后台播放");
+            return;
+        }
+        if (!isPrepared || ijkPlayer == null) {
+            MsgUtil.showMsg("视频尚未准备好");
+            return;
+        }
+        if (!overlayPermissionRequested && !canShowBackgroundOverlay()) {
+            pendingBackgroundPlayback = true;
+            overlayPermissionRequested = true;
+            try {
+                Intent permissionIntent = new Intent(
+                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:" + getPackageName()));
+                startActivityForResult(permissionIntent, REQUEST_BACKGROUND_OVERLAY);
+                MsgUtil.showMsg("请允许显示在其他应用上层，用于后台的小悬浮窗");
+                return;
+            } catch (Exception e) {
+                Logu.w("后台播放", "无法打开悬浮窗权限页面，继续使用通知控制：" + e);
+                pendingBackgroundPlayback = false;
+            }
+        }
+        pendingBackgroundPlayback = false;
+        long position = Math.max(0L, ijkPlayer.getCurrentPosition());
+        long duration = Math.max(0L, ijkPlayer.getDuration());
+        Intent serviceIntent = new Intent(getIntent());
+        serviceIntent.removeExtra("from_background_service");
+        serviceIntent.removeExtra("session_id");
+        serviceIntent.putExtra("progress", (int) position);
+        serviceIntent.putExtra("background_duration", (int) duration);
+        try {
+            BackgroundAudioService.startPlayback(this, serviceIntent);
+        } catch (RuntimeException e) {
+            Logu.e("后台播放", "启动后台播放失败：" + e);
+            MsgUtil.showMsg("后台播放启动失败");
+            return;
+        }
+        // 当前视频已接管后台播放，退出页面时不要恢复刚刚被替换掉的旧后台任务。
+        foregroundPausedBackground = false;
+        if (localPlaybackTracker != null) {
+            localPlaybackTracker.finish(position, duration);
+        }
+        handedOffToBackground = true;
+        try {
+            ijkPlayer.pause();
+        } catch (Exception ignored) {
+        }
+        isPlaying = false;
+        finish();
+    }
+
     private void toggleAudioOnlyMode() {
         boolean oldMode = isAudioOnlyMode;
         isAudioOnlyMode = !isAudioOnlyMode;
@@ -2243,10 +2427,7 @@ public class PlayerActivity extends Activity implements IjkMediaPlayer.OnPrepare
                         if (hasDanmaku && mDanmakuView != null) {
                             mDanmakuView.pause();
                         }
-                        if (ijkPlayer != null) {
-                            ijkPlayer.stop();
-                            ijkPlayer.release();
-                        }
+                        releaseCurrentPlayerAsync();
 
                         loading_info.setVisibility(View.VISIBLE);
                         anim_loading.start();
@@ -2456,10 +2637,7 @@ public class PlayerActivity extends Activity implements IjkMediaPlayer.OnPrepare
                     if (destroyed)
                         return;
 
-                    if (ijkPlayer != null) {
-                        ijkPlayer.stop();
-                        ijkPlayer.release();
-                    }
+                    releaseCurrentPlayerAsync();
                     if (mDanmakuView != null) {
                         mDanmakuView.release();
                         mDanmakuView = null;
@@ -2616,10 +2794,7 @@ public class PlayerActivity extends Activity implements IjkMediaPlayer.OnPrepare
                     final long currentPosition = ijkPlayer != null ? ijkPlayer.getCurrentPosition() : 0;
                     final boolean wasPlaying = isPlaying;
 
-                    if (ijkPlayer != null) {
-                        ijkPlayer.stop();
-                        ijkPlayer.release();
-                    }
+                    releaseCurrentPlayerAsync();
 
                     video_url = playerData.videoUrl;
                     currentQuality = newQuality;
@@ -3005,10 +3180,7 @@ public class PlayerActivity extends Activity implements IjkMediaPlayer.OnPrepare
                     if (destroyed)
                         return;
                     
-                    if (ijkPlayer != null) {
-                        ijkPlayer.stop();
-                        ijkPlayer.release();
-                    }
+                    releaseCurrentPlayerAsync();
                     if (mDanmakuView != null) {
                         mDanmakuView.release();
                         mDanmakuView = null;
@@ -3203,10 +3375,10 @@ public class PlayerActivity extends Activity implements IjkMediaPlayer.OnPrepare
 
     @Override
     public void finish() {
-        if (isPlaying)
+        if (!handedOffToBackground && isPlaying)
             playerPause();
         if (ijkPlayer != null) {
-            if (localPlaybackTracker != null)
+            if (!handedOffToBackground && localPlaybackTracker != null)
                 localPlaybackTracker.finish(
                         ijkPlayer.getCurrentPosition(),
                         ijkPlayer.getDuration());
@@ -3216,6 +3388,11 @@ public class PlayerActivity extends Activity implements IjkMediaPlayer.OnPrepare
             setResult(RESULT_OK, result);
         } else
             setResult(RESULT_CANCELED);
+        if (foregroundPausedBackground) {
+            foregroundPausedBackground = false;
+            // 关闭前台视频后，原先正在播放的后台音频自动从暂停位置继续。
+            BackgroundAudioService.resumeAfterForeground();
+        }
         super.finish();
     }
 }
